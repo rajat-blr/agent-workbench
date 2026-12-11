@@ -266,8 +266,10 @@ def summarize_results(
         verdict = "configuration_a_better"
     low, high = case_bootstrap(deltas)
     summary = f"{len(deltas)} evaluable cases ({paired_count} matched sample pairs): {improved_cases} improved and {regressed_cases} regressed cases for B versus A."
-    if len(config_ids) != 2:
+    if len(config_ids) < 2:
         summary = "Single configuration: no paired comparison is available."
+    elif len(config_ids) > 2:
+        summary = f"Multi-configuration comparison ({len(config_ids)} configurations): inspect per-configuration pass rates, timing, and token usage."
     elif paired_count:
         difference = 100 * sum(deltas) / len(deltas)
         summary += f" Equal-weight case pass-rate difference: {difference:+.1f} percentage points."
@@ -281,12 +283,24 @@ def summarize_results(
         summary += " Evidence is insufficient to distinguish the configurations."
     else:
         summary += " The case-level sign test supports the observed direction on evaluable cases in this suite, not a general model ranking."
+    non_tied_cases = improved_cases + regressed_cases
+    median_duration_ratio: float | None = None
+    output_token_ratio: float | None = None
+    if len(configurations) >= 2:
+        a_dur = configurations[0]["durations_ms"]["agent"]["median"]
+        b_dur = configurations[1]["durations_ms"]["agent"]["median"]
+        if a_dur and b_dur:
+            median_duration_ratio = round(b_dur / a_dur, 3)
+        a_tok = configurations[0]["tokens"]["output_tokens"]["total"]
+        b_tok = configurations[1]["tokens"]["output_tokens"]["total"]
+        if a_tok and b_tok:
+            output_token_ratio = round(b_tok / a_tok, 3)
     warnings = [
         "Cases, not attempts, are the analysis unit; related cases may still be dependent.",
         "Case-bootstrap intervals describe case variability and can collapse at uniform outcomes; they do not establish significance.",
         "Inference is conditional on matched pass/fail samples; missing, cancelled and infrastructure outcomes are excluded, not counted as failures.",
     ]
-    if improved_cases + regressed_cases < 6 and len(config_ids) == 2:
+    if non_tied_cases < 6 and len(config_ids) == 2:
         warnings.append(
             "Fewer than six non-tied cases cannot reach two-sided sign-test p < 0.05, regardless of repeated sample count."
         )
@@ -302,6 +316,10 @@ def summarize_results(
             "case_count": len(deltas),
             "improved_cases": improved_cases,
             "regressed_cases": regressed_cases,
+            "non_tied_cases": non_tied_cases,
+            "additional_cases_for_significance": max(0, 6 - non_tied_cases),
+            "median_duration_ratio": median_duration_ratio,
+            "output_token_ratio": output_token_ratio,
             "mean_difference": sum(deltas) / len(deltas) if deltas else None,
             "confidence_low": low,
             "confidence_high": high,

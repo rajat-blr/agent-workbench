@@ -107,6 +107,44 @@ def test_repeating_one_case_does_not_create_independent_evidence():
     assert result["paired"]["p_value"] is None
     assert result["verdict"] == "inconclusive"
     assert result["configurations"][0]["confidence_low"] is None
+    assert result["paired"]["non_tied_cases"] == 1
+    assert result["paired"]["additional_cases_for_significance"] == 5
+
+
+def test_n_way_summary_and_small_suite_ratios() -> None:
+    attempts = [
+        {
+            "case_revision_id": 1,
+            "sample_index": 0,
+            "config_snapshot_id": 1,
+            "outcome": "pass",
+            "agent_duration_ms": 1000,
+            "output_tokens": 200,
+        },
+        {
+            "case_revision_id": 1,
+            "sample_index": 0,
+            "config_snapshot_id": 2,
+            "outcome": "pass",
+            "agent_duration_ms": 2000,
+            "output_tokens": 400,
+        },
+        {
+            "case_revision_id": 1,
+            "sample_index": 0,
+            "config_snapshot_id": 3,
+            "outcome": "fail",
+            "agent_duration_ms": 1500,
+            "output_tokens": 300,
+        },
+    ]
+    n_way = summarize_results(attempts, [1, 2, 3])
+    assert len(n_way["configurations"]) == 3
+    assert (
+        "Multi-configuration comparison (3 configurations)" in n_way["verdict_summary"]
+    )
+    assert n_way["paired"]["median_duration_ratio"] == 2.0
+    assert n_way["paired"]["output_token_ratio"] == 2.0
 
 
 def test_equal_case_weights_and_bootstrap_do_not_treat_attempts_as_independent():

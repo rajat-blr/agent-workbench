@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,17 +13,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agent_runtime import ExecutionOptions
 from artifacts import ArtifactStore
 from database import models
-from evals.configuration import controlled_execution
+from evals.configuration import (
+    controlled_execution,
+    materialize_pinned_instructions,
+)
 from evals.scorers import (
     MAX_SPOOLED_OUTPUT_BYTES,
     CommandScorerSpec,
     DiffConstraintSpec,
     FileAssertionSpec,
+    RubricJudgeSpec,
     ScoreResult,
     classify_required_scores,
     score_command,
     score_diff_constraints,
     score_file_assertion,
+    score_rubric_judge,
 )
 from evals.statistics import token_usage
 from evals.verifier_bundles import materialize_verifier_bundle
@@ -423,6 +429,10 @@ class EvalScheduler:
                     snapshot.codex_config_json,
                     snapshot.sandbox_policy_json,
                 )
+                pin_instructions = (snapshot.sandbox_policy_json or {}).get(
+                    "pin_instructions"
+                ) is True
+                snapshot_instructions = list(snapshot.instructions_json or [])
                 if preamble:
                     prompt = f"{preamble}\n\n--- Task ---\n\n{prompt}"
 
@@ -440,6 +450,13 @@ class EvalScheduler:
             provisioned = await self.worktrees.provision(
                 repository_path, base_sha, attempt_id, starting_patch=starting_patch
             )
+            pinned_instruction_hashes: dict[str, str] = {}
+            if pin_instructions:
+                pinned_instruction_hashes = await asyncio.to_thread(
+                    materialize_pinned_instructions,
+                    snapshot_instructions,
+                    provisioned.path,
+                )
             setup_started = _phase_time()
             for raw in setup_spec:
                 if raw.get("type") != "command" or not isinstance(
@@ -569,6 +586,13 @@ class EvalScheduler:
 
             scoring_started = _phase_time()
             changed_paths = await self.worktrees.changed_paths(provisioned)
+            if pinned_instruction_hashes:
+                for rel_path, expected_hash in pinned_instruction_hashes.items():
+                    candidate = provisioned.path / rel_path
+                    if candidate.is_file():
+                        actual_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                        if actual_hash == expected_hash:
+                            changed_paths.discard(rel_path)
             if verifier_artifact_id:
                 async with self.session_factory() as db:
                     verifier_artifact = await db.get(
@@ -589,7 +613,9 @@ class EvalScheduler:
                     verifier_artifact.sha256,
                 )
                 materialize_verifier_bundle(verifier_content, provisioned.path)
-            scores = await self._score(scorer_spec, provisioned, changed_paths)
+            scores = await self._score(
+                scorer_spec, provisioned, changed_paths, run_id=run_id
+            )
             outcome = classify_required_scores(scores)
             async with self.session_factory() as db:
                 attempt = await db.get(models.EvalAttempt, attempt_id)
@@ -597,7 +623,9 @@ class EvalScheduler:
                     return
                 for result in scores:
                     artifact_id = None
-                    if result.full_output is not None:
+                    evidence_payload = dict(result.evidence)
+                    stored = evidence_payload.pop("_stored_artifact", None)
+                    if stored is None and result.full_output is not None:
                         if not self.artifact_store or not run_id:
                             raise RuntimeError("Scorer output storage is unavailable")
                         writer = self.artifact_store.open_writer(
@@ -620,6 +648,7 @@ class EvalScheduler:
                         except (OSError, RuntimeError, ValueError):
                             writer.abort()
                             raise
+                    if stored is not None and run_id:
                         artifact = models.RunArtifact(
                             run_id=run_id,
                             artifact_type=stored.artifact_type,
@@ -639,7 +668,7 @@ class EvalScheduler:
                             passed=result.passed,
                             value_json=result.value,
                             summary=result.summary,
-                            evidence_json=result.evidence,
+                            evidence_json=evidence_payload,
                             artifact_id=artifact_id,
                         )
                     )
@@ -714,6 +743,8 @@ class EvalScheduler:
         specs: list[dict],
         worktree: ProvisionedWorktree,
         changed_paths: set[str],
+        *,
+        run_id: int | None = None,
     ) -> list[ScoreResult]:
         results = []
         for raw in specs:
@@ -733,6 +764,21 @@ class EvalScheduler:
                         ),
                         worktree.path,
                         capture_full_output=self.artifact_store is not None,
+                        artifact_store=self.artifact_store,
+                        run_id=run_id,
+                    )
+                )
+            elif raw.get("type") == "rubric_judge":
+                results.append(
+                    await score_rubric_judge(
+                        RubricJudgeSpec(
+                            key=key,
+                            rubric=str(raw.get("rubric", "")),
+                            command=tuple(raw.get("command", [])),
+                            timeout_seconds=float(raw.get("timeout_seconds", 120)),
+                            required=bool(raw.get("required", False)),
+                        ),
+                        worktree.path,
                     )
                 )
             elif raw.get("type") == "file":

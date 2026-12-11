@@ -246,7 +246,7 @@ class EvalConfigDiffParams(BaseModel):
 class EvalExperimentPlan(BaseModel):
     name: str = Field(default="", max_length=200)
     suite_version_id: int = Field(gt=0)
-    config_snapshot_ids: list[int] = Field(min_length=1, max_length=2)
+    config_snapshot_ids: list[int] = Field(min_length=1, max_length=6)
     samples_per_case: int = Field(default=1, ge=1, le=10)
     concurrency: int = Field(default=1, ge=1, le=4)
     timeout_seconds: int = Field(default=1800, ge=30, le=7200)

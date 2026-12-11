@@ -157,6 +157,38 @@ async def detect_cli_version(command: str | None) -> str | None:
     return value
 
 
+ALLOWLISTED_CONFIG_KEYS = frozenset(
+    {"model_verbosity", "temperature", "max_output_tokens", "max_turns"}
+)
+
+
+def materialize_pinned_instructions(
+    instructions: list[dict[str, Any]],
+    worktree: Path,
+) -> dict[str, str]:
+    """Write captured project instruction files into a disposable worktree."""
+    root = worktree.resolve()
+    materialized: dict[str, str] = {}
+    for item in instructions:
+        if item.get("kind") != "file" or item.get("scope") != "project":
+            continue
+        raw_path = item.get("path")
+        content = item.get("content")
+        if not isinstance(raw_path, str) or not isinstance(content, str):
+            continue
+        rel = raw_path.removeprefix("./")
+        if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            continue
+        destination = (root / rel).resolve()
+        if not destination.is_relative_to(root):
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        encoded = content.encode("utf-8")
+        destination.write_bytes(encoded)
+        materialized[rel] = hashlib.sha256(encoded).hexdigest()
+    return materialized
+
+
 def controlled_execution(
     instructions: list[dict[str, Any]],
     codex_config: dict[str, Any],
@@ -166,8 +198,11 @@ def controlled_execution(
     sandbox = sandbox_policy.get("mode", "workspace-write")
     if sandbox not in {"read-only", "workspace-write"}:
         raise ValueError("Eval sandbox must be read-only or workspace-write")
-    if sandbox_policy.get("network", False) is not False:
-        raise ValueError("Network-enabled eval configurations are not supported")
+    network_enabled = bool(sandbox_policy.get("network", False))
+    if network_enabled and sandbox_policy.get("allow_non_hermetic") is not True:
+        raise ValueError(
+            "Network-enabled eval configurations require explicit allow_non_hermetic=true"
+        )
     forbidden = {
         "sandbox_mode",
         "sandbox_workspace_write",
@@ -184,15 +219,32 @@ def controlled_execution(
         for item in instructions
         if item.get("kind") == "preamble" and isinstance(item.get("content"), str)
     ]
+    overrides: list[str] = [
+        f"sandbox_workspace_write.network_access={'true' if network_enabled else 'false'}"
+    ]
+    for key in sorted(ALLOWLISTED_CONFIG_KEYS):
+        if key in codex_config and isinstance(
+            codex_config[key], (str, int, float, bool)
+        ):
+            raw_val = codex_config[key]
+            formatted = (
+                str(raw_val).lower() if isinstance(raw_val, bool) else str(raw_val)
+            )
+            overrides.append(f"{key}={formatted}")
     return (
         sandbox,
         "\n\n".join(preambles),
-        ("sandbox_workspace_write.network_access=false",),
+        tuple(overrides),
     )
 
 
 def reproducibility_warnings(snapshot: Any) -> list[str]:
     warnings = []
+    policy = getattr(snapshot, "sandbox_policy_json", None) or {}
+    if policy.get("network") is True:
+        warnings.append(
+            "Non-hermetic: network access is explicitly enabled for this configuration"
+        )
     if not snapshot.model:
         warnings.append("Default model is observed, not pinned to this snapshot")
     if not snapshot.cli_version:
@@ -201,14 +253,24 @@ def reproducibility_warnings(snapshot: Any) -> list[str]:
         warnings.append(
             "Recorded CLI version is observed; the installed executable is not pinned"
         )
-    if snapshot.codex_config_json:
+    uncontrolled_config = {
+        key: value
+        for key, value in (snapshot.codex_config_json or {}).items()
+        if key not in ALLOWLISTED_CONFIG_KEYS
+    }
+    if uncontrolled_config:
         warnings.append(
             "Generic project settings are observed only and are not applied to attempts"
         )
     if any(item.get("kind") != "preamble" for item in snapshot.instructions_json):
-        warnings.append(
-            "Instruction files are observed only; only the explicit preamble is applied"
-        )
+        if policy.get("pin_instructions") is True:
+            warnings.append(
+                "Project instruction files are pinned and materialized into each disposable worktree"
+            )
+        else:
+            warnings.append(
+                "Instruction files are observed only; only the explicit preamble is applied"
+            )
     warnings.append(
         "Project instruction files at the case baseline and external authentication remain observed inputs"
     )

@@ -8,6 +8,7 @@ from evals.configuration import (
     capture_instruction_files,
     controlled_execution,
     detect_cli_version,
+    materialize_pinned_instructions,
     redact_text,
     reproducibility_warnings,
 )
@@ -154,3 +155,42 @@ async def test_cli_probe_reaps_process_on_timeout_or_cancellation(
         assert await detect_cli_version("codex") is None
     process.kill.assert_called_once()
     process.wait.assert_awaited_once()
+
+
+def test_allowlisted_overrides_opt_in_network_and_pinned_instructions(tmp_path) -> None:
+    sandbox, preamble, overrides = controlled_execution(
+        [{"kind": "preamble", "content": "Be brief"}],
+        {"temperature": 0.2, "max_turns": 8, "ignored_key": "x"},
+        {
+            "mode": "workspace-write",
+            "network": True,
+            "allow_non_hermetic": True,
+            "pin_instructions": True,
+        },
+    )
+    assert sandbox == "workspace-write"
+    assert preamble == "Be brief"
+    assert "sandbox_workspace_write.network_access=true" in overrides
+    assert "temperature=0.2" in overrides
+    assert "max_turns=8" in overrides
+    assert all("ignored_key" not in item for item in overrides)
+
+    hashes = materialize_pinned_instructions(
+        [
+            {
+                "kind": "file",
+                "scope": "project",
+                "path": "./AGENTS.md",
+                "content": "Pinned rule\n",
+            },
+            {
+                "kind": "file",
+                "scope": "global",
+                "path": "$CODEX_HOME/AGENTS.md",
+                "content": "Global",
+            },
+        ],
+        tmp_path,
+    )
+    assert list(hashes.keys()) == ["AGENTS.md"]
+    assert (tmp_path / "AGENTS.md").read_text() == "Pinned rule\n"

@@ -131,7 +131,17 @@ class ConfigsHandlers:
                 "codex_config": values.codex_config,
                 "sandbox_policy": {
                     "mode": values.sandbox_policy.get("mode", "workspace-write"),
-                    "network": False,
+                    "network": bool(values.sandbox_policy.get("network", False)),
+                    **(
+                        {"allow_non_hermetic": True}
+                        if values.sandbox_policy.get("allow_non_hermetic") is True
+                        else {}
+                    ),
+                    **(
+                        {"pin_instructions": True}
+                        if values.sandbox_policy.get("pin_instructions") is True
+                        else {}
+                    ),
                 },
                 "cli_version": cli_version,
                 "uncontrolled_inputs": observations,

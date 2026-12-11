@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_discovery import probe_cli_version, resolve_executable
 from database import models
 from database.schemas import (
     EvalExperimentEventsParams,
@@ -15,7 +17,11 @@ from database.schemas import (
     EvalExperimentPlan,
 )
 from evals.common import EvalServiceError, _params
-from evals.configuration import controlled_execution, reproducibility_warnings
+from evals.configuration import (
+    controlled_execution,
+    detect_cli_version,
+    reproducibility_warnings,
+)
 from evals.statistics import summarize_results
 from rpc_registry import rpc
 
@@ -71,7 +77,7 @@ class ExperimentsHandlers:
             elif workspace:
                 repositories.add(workspace.path)
         differences = []
-        if len(typed_snapshots) == 2:
+        if len(typed_snapshots) >= 2:
             fields = (
                 "provider",
                 "model",
@@ -85,8 +91,10 @@ class ExperimentsHandlers:
             differences = [
                 field.removesuffix("_json")
                 for field in fields
-                if getattr(typed_snapshots[0], field)
-                != getattr(typed_snapshots[1], field)
+                if any(
+                    getattr(snapshot, field) != getattr(typed_snapshots[0], field)
+                    for snapshot in typed_snapshots[1:]
+                )
             ]
         warnings = []
         if invalid_cases:
@@ -99,6 +107,16 @@ class ExperimentsHandlers:
             )
         if any(snapshot.uncontrolled_inputs_json for snapshot in typed_snapshots):
             warnings.append("One or more configurations include uncontrolled inputs")
+        network_enabled = any(
+            bool((snapshot.sandbox_policy_json or {}).get("network", False))
+            for snapshot in typed_snapshots
+        )
+        if network_enabled:
+            warnings.append(
+                "Network access is enabled for one or more configurations; results are non-hermetic"
+            )
+        provider_commands = getattr(self, "provider_commands", None) or {}
+        live_versions: dict[str, str | None] = {}
         for index, snapshot in enumerate(typed_snapshots):
             try:
                 controlled_execution(
@@ -108,8 +126,33 @@ class ExperimentsHandlers:
                 )
             except ValueError as exc:
                 raise EvalServiceError(-32602, str(exc)) from exc
+            label = chr(ord("A") + index)
+            provider = getattr(snapshot, "provider", "codex")
+            if snapshot.cli_version and provider not in live_versions:
+                if provider == "codex":
+                    live_versions[provider] = await detect_cli_version(
+                        provider_commands.get("codex")
+                        or getattr(self, "cli_command", None)
+                    )
+                else:
+                    exe = await asyncio.to_thread(
+                        resolve_executable,
+                        provider_commands.get(provider) or "agy",
+                    )
+                    live_versions[provider] = await probe_cli_version(
+                        exe, r"(?:agy\s+|antigravity\s+)?\d[\w.+-]*"
+                    )
+            current_version = live_versions.get(provider)
+            if (
+                snapshot.cli_version
+                and current_version
+                and current_version != snapshot.cli_version
+            ):
+                warnings.append(
+                    f"Config {label}: CLI version drifted (snapshot {snapshot.cli_version}, installed {current_version})"
+                )
             warnings.extend(
-                f"Config {'AB'[index]}: {warning}"
+                f"Config {label}: {warning}"
                 for warning in reproducibility_warnings(snapshot)
             )
         preflight = {
@@ -124,7 +167,7 @@ class ExperimentsHandlers:
             "configuration_differences": differences,
             "warnings": warnings,
             "isolation": "detached disposable Git worktree",
-            "network_enabled": False,
+            "network_enabled": network_enabled,
         }
         return suite_version, members, typed_snapshots, preflight
 

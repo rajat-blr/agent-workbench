@@ -10,11 +10,13 @@ from evals.scorers import (
     CommandScorerSpec,
     DiffConstraintSpec,
     FileAssertionSpec,
+    RubricJudgeSpec,
     ScoreResult,
     classify_required_scores,
     score_command,
     score_diff_constraints,
     score_file_assertion,
+    score_rubric_judge,
     score_tamper,
 )
 
@@ -211,3 +213,23 @@ def test_required_score_classification_separates_failures_from_infrastructure() 
         == "infra_error"
     )
     assert classify_required_scores([result("fail", required=False)]) == "infra_error"
+
+
+@pytest.mark.asyncio
+async def test_rubric_judge_parses_json_verdict_and_marks_scorer_kind(tmp_path) -> None:
+    passed = await score_rubric_judge(
+        RubricJudgeSpec(
+            key="rubric",
+            rubric="Check clarity",
+            command=(
+                sys.executable,
+                "-c",
+                'import json, os; print(json.dumps({"passed": os.getenv("EVAL_RUBRIC") == "Check clarity", "reason": "Clear fix"}))',
+            ),
+        ),
+        tmp_path,
+    )
+    assert passed.status == "pass" and passed.passed is True
+    assert passed.summary == "Clear fix"
+    assert passed.evidence["scorer_kind"] == "judge"
+    assert passed.required is False

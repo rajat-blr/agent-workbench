@@ -230,6 +230,10 @@ class PairedResults(TypedDict):
     case_count: int
     improved_cases: int
     regressed_cases: int
+    non_tied_cases: NotRequired[int]
+    additional_cases_for_significance: NotRequired[int]
+    median_duration_ratio: NotRequired[float | None]
+    output_token_ratio: NotRequired[float | None]
     mean_difference: float | None
     confidence_low: float | None
     confidence_high: float | None

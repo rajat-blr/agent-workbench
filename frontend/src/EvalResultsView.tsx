@@ -22,6 +22,13 @@ export function EvalResultsView({ experiment, onClose, onAttempt }: { experiment
   return <section className="experiment-results">
     <div className="results-heading"><div><span className="eyebrow">Experiment results</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.configurations.length} configurations · {experiment.samples_per_case} sample{experiment.samples_per_case === 1 ? '' : 's'} per task · {experiment.status}</p><p>{experiment.results.verdict.replaceAll('_', ' ')}</p></div><button className="secondary-action" onClick={onClose}>Close</button></div>
     <p className="verdict-context">{experiment.results.verdict_summary}</p>
+    {experiment.configurations.length === 2 && experiment.results.verdict === 'inconclusive' && (experiment.results.paired.additional_cases_for_significance ?? 0) > 0 && (
+      <p className="verdict-context">
+        Small-suite diagnostics: {experiment.results.paired.non_tied_cases ?? 0} non-tied case{(experiment.results.paired.non_tied_cases ?? 0) === 1 ? '' : 's'} (need {experiment.results.paired.additional_cases_for_significance} more for sign-test p &lt; 0.05)
+        {experiment.results.paired.median_duration_ratio != null ? ` · B/A median speed ratio ${experiment.results.paired.median_duration_ratio.toFixed(2)}×` : ''}
+        {experiment.results.paired.output_token_ratio != null ? ` · B/A output token ratio ${experiment.results.paired.output_token_ratio.toFixed(2)}×` : ''}
+      </p>
+    )}
     {!!experiment.results.warnings.length && <details className="eval-result-caveats"><summary>Interpretation & limitations</summary>{experiment.results.warnings.map(warning => <p className="verdict-context" key={warning}>{warning}</p>)}</details>}
     <section className="eval-score-charts" aria-label="Configuration score visualization"><h3>Scores at a glance</h3><p>Case-weighted pass rate · missing results are not zero scores.</p>
       {experiment.results.configurations.map(result => <div className="eval-chart-row" key={result.config_snapshot_id}>
