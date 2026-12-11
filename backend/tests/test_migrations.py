@@ -150,6 +150,7 @@ async def test_v1_database_is_baselined_without_losing_data(tmp_path) -> None:
         (6, "eval_experiments"),
         (7, "eval_steps"),
         (8, "eval_progress_events"),
+        (9, "multi_agent_providers"),
     ]
     assert run == (
         "chat",

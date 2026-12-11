@@ -129,6 +129,7 @@ class EvalSuite(TypedDict):
 class ConfigSnapshot(TypedDict):
     id: int
     content_hash: str
+    provider: Literal["codex", "antigravity"]
     model: str | None
     reasoning_effort: str | None
     instructions: list[Json]
@@ -469,6 +470,28 @@ class RunEvents(TypedDict):
     has_more: bool
 
 
+class AgentProviderInfo(TypedDict):
+    id: Literal["codex", "antigravity"]
+    name: str
+    command: str
+    installed: bool
+    version: str | None
+    running_in_background: bool
+
+
+class AgentProvidersListResult(TypedDict):
+    providers: list[AgentProviderInfo]
+    default_provider: Literal["codex", "antigravity"]
+    onboarding_completed: bool
+    detected_background_provider: Literal["codex", "antigravity"] | None
+    recommended_provider: Literal["codex", "antigravity"]
+
+
+class AgentPreferencesResult(TypedDict):
+    default_provider: Literal["codex", "antigravity"]
+    onboarding_completed: bool
+
+
 @dataclass(frozen=True)
 class RpcMethod:
     params: type[BaseModel]
@@ -478,6 +501,8 @@ class RpcMethod:
 # One authoritative method/parameter/result map, also consumed by generation.
 RPC_METHODS = {
     "health.check": RpcMethod(EmptyParams, HealthResult),
+    "agent.providers.list": RpcMethod(EmptyParams, AgentProvidersListResult),
+    "agent.preferences.set": RpcMethod(s.AgentPreferencesSet, AgentPreferencesResult),
     "workspace.clone_github": RpcMethod(s.WorkspaceCloneGithub, s.WorkspaceRecord),
     "workspace.create": RpcMethod(s.WorkspaceCreate, s.WorkspaceRecord),
     "workspace.list": RpcMethod(CatalogListParams, list[s.WorkspaceRecord]),

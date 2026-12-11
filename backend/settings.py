@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     eval_repository_directory: str | None = None
     codex_command: str = "codex"
     codex_model: str | None = None
+    antigravity_command: str = "agy"
+    antigravity_model: str | None = None
     agent_sandbox: str = "workspace-write"
     codex_skip_git_repo_check: bool = False
     agent_timeout_seconds: int = 3600

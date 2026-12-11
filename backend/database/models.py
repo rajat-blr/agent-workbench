@@ -45,7 +45,9 @@ class Session(Base):
             "status IN ('idle', 'running', 'stopping', 'completed', 'failed', 'cancelled')",
             name="session_status_valid",
         ),
-        CheckConstraint("provider = 'codex'", name="session_provider_valid"),
+        CheckConstraint(
+            "provider IN ('codex', 'antigravity')", name="session_provider_valid"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -398,6 +400,7 @@ class EvalConfigSnapshot(Base):
         ForeignKey("eval_configs.id", ondelete="CASCADE"), index=True
     )
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    provider: Mapped[AgentProvider] = mapped_column(String(32), default="codex")
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
     instructions_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
@@ -589,3 +592,13 @@ class EvalStep(Base):
     flags_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     summary: Mapped[str] = mapped_column(Text, default="")
     normalizer_version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class AppPreference(Base):
+    __tablename__ = "app_preferences"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value_json: Mapped[Any] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

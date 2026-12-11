@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,8 @@ AttemptOutcome = Literal["pass", "fail", "infra_error"]
 FileAssertionKind = Literal["exists", "absent", "contains", "regex", "json_value"]
 MAX_EVIDENCE_CHARS = 16_000
 MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024
+MAX_SPOOLED_OUTPUT_BYTES = 32 * 1024 * 1024
+SPOOL_MEMORY_THRESHOLD_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,7 @@ class CommandScorerSpec:
     timeout_seconds: float = 120
     environment: dict[str, str] = field(default_factory=dict)
     required: bool = True
+    max_output_bytes: int = MAX_COMMAND_OUTPUT_BYTES
 
 
 @dataclass(frozen=True)
@@ -122,54 +126,66 @@ async def score_command(
             {"error": str(exc)},
         )
 
-    async def read_output(stream: asyncio.StreamReader) -> bytes:
-        result = bytearray()
+    async def read_output(
+        stream: asyncio.StreamReader,
+        spool: tempfile.SpooledTemporaryFile[bytes],
+    ) -> int:
+        total = 0
         while chunk := await stream.read(64 * 1024):
-            if len(result) + len(chunk) > MAX_COMMAND_OUTPUT_BYTES:
+            total += len(chunk)
+            if total > spec.max_output_bytes:
                 raise OverflowError("Scorer output limit exceeded")
-            result.extend(chunk)
-        return bytes(result)
+            spool.write(chunk)
+        return total
 
-    tasks = [
-        asyncio.create_task(read_output(process.stdout)),
-        asyncio.create_task(read_output(process.stderr)),
-        asyncio.create_task(process.wait()),
-    ]
-    try:
-        stdout, stderr, _ = await asyncio.wait_for(
-            asyncio.gather(*tasks), timeout=spec.timeout_seconds
-        )
-    except (TimeoutError, OverflowError, asyncio.CancelledError) as exc:
-        if os.name != "nt":
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-        elif process.returncode is None:
-            process.kill()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        # Drain residual pipe buffers after killing the group so paused transports
-        # cannot prevent process reaping after an output-limit failure.
-        await process.communicate()
-        if isinstance(exc, asyncio.CancelledError):
-            raise
-        oversized = isinstance(exc, OverflowError)
-        return ScoreResult(
-            spec.key,
-            1,
-            spec.required,
-            "unavailable",
-            None,
-            {"output_limit_bytes_per_stream": MAX_COMMAND_OUTPUT_BYTES}
-            if oversized
-            else {"timeout_seconds": spec.timeout_seconds},
-            "Command scorer exceeded the output limit"
-            if oversized
-            else "Command scorer timed out",
-            {},
-        )
-    stdout_text = stdout.decode(errors="replace")
-    stderr_text = stderr.decode(errors="replace")
+    with (
+        tempfile.SpooledTemporaryFile(
+            max_size=SPOOL_MEMORY_THRESHOLD_BYTES, mode="w+b"
+        ) as stdout_spool,
+        tempfile.SpooledTemporaryFile(
+            max_size=SPOOL_MEMORY_THRESHOLD_BYTES, mode="w+b"
+        ) as stderr_spool,
+    ):
+        tasks = [
+            asyncio.create_task(read_output(process.stdout, stdout_spool)),
+            asyncio.create_task(read_output(process.stderr, stderr_spool)),
+            asyncio.create_task(process.wait()),
+        ]
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=spec.timeout_seconds)
+        except (TimeoutError, OverflowError, asyncio.CancelledError) as exc:
+            if os.name != "nt":
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            elif process.returncode is None:
+                process.kill()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Drain residual pipe buffers after killing the group so paused transports
+            # cannot prevent process reaping after an output-limit failure.
+            await process.communicate()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            oversized = isinstance(exc, OverflowError)
+            return ScoreResult(
+                spec.key,
+                1,
+                spec.required,
+                "unavailable",
+                None,
+                {"output_limit_bytes_per_stream": spec.max_output_bytes}
+                if oversized
+                else {"timeout_seconds": spec.timeout_seconds},
+                "Command scorer exceeded the output limit"
+                if oversized
+                else "Command scorer timed out",
+                {},
+            )
+        stdout_spool.seek(0)
+        stderr_spool.seek(0)
+        stdout_text = stdout_spool.read().decode(errors="replace")
+        stderr_text = stderr_spool.read().decode(errors="replace")
     stdout_preview, stdout_truncated = _bounded(stdout_text)
     stderr_preview, stderr_truncated = _bounded(stderr_text)
     passed = process.returncode in spec.expected_exit_codes

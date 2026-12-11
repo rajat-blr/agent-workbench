@@ -14,6 +14,7 @@ from artifacts import ArtifactStore
 from database import models
 from evals.configuration import controlled_execution
 from evals.scorers import (
+    MAX_SPOOLED_OUTPUT_BYTES,
     CommandScorerSpec,
     DiffConstraintSpec,
     FileAssertionSpec,
@@ -46,6 +47,7 @@ class EvalRuntime(Protocol):
         *,
         mode="chat",
         execution=None,
+        provider="codex",
     ) -> None: ...
     async def wait(self, run_id: int) -> None: ...
     async def cancel(self, run_id: int) -> bool: ...
@@ -93,6 +95,15 @@ class EvalScheduler:
                     created_at=stored.created_at.isoformat(),
                 )
             )
+            if event_type in {
+                "eval.experiment.started",
+                "eval.experiment.completed",
+                "eval.experiment.failed",
+                "eval.experiment.resumed",
+            }:
+                self.event_broker.publish_eval_catalog(
+                    {"method": event_type, "experiment_id": experiment_id}
+                )
 
     async def start(self, experiment_id: int) -> None:
         task = self._tasks.get(experiment_id)
@@ -404,6 +415,7 @@ class EvalScheduler:
                 scorer_spec = revision.scorer_spec_json
                 starting_patch_artifact_id = revision.starting_patch_artifact_id
                 verifier_artifact_id = revision.verifier_artifact_id
+                provider = getattr(snapshot, "provider", "codex")
                 model = snapshot.model
                 reasoning = snapshot.reasoning_effort
                 sandbox, preamble, config_overrides = controlled_execution(
@@ -485,14 +497,16 @@ class EvalScheduler:
                 ignore_user_config=True,
             )
             agent_started = _phase_time()
+            start_kwargs = {"mode": "eval", "execution": execution}
+            if provider != "codex":
+                start_kwargs["provider"] = provider
             start_task = asyncio.create_task(
                 self.runtime.start(
                     None,
                     run_id,
                     str(provisioned.path),
                     prompt,
-                    mode="eval",
-                    execution=execution,
+                    **start_kwargs,
                 )
             )
             # Finish process registration before cancellation tries to stop it.
@@ -711,6 +725,11 @@ class EvalScheduler:
                             key=key,
                             argv=tuple(raw.get("argv", [])),
                             timeout_seconds=float(raw.get("timeout_seconds", 120)),
+                            max_output_bytes=(
+                                MAX_SPOOLED_OUTPUT_BYTES
+                                if self.artifact_store is not None
+                                else CommandScorerSpec.max_output_bytes
+                            ),
                         ),
                         worktree.path,
                         capture_full_output=self.artifact_store is not None,

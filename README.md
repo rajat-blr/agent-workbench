@@ -1,15 +1,16 @@
 # Agent Workbench
 
-A local-first evaluation workbench for coding agents. Compare Codex configurations on the same frozen tasks, visualize correctness and execution time, and inspect the responses, code changes and traces behind every result. A built-in chat workspace supports everyday coding and change review.
+A local-first evaluation workbench for coding agents (**Codex** and **Antigravity**). Compare agent configurations—or compare Codex against Antigravity—on the same frozen tasks, visualize correctness and execution time, and inspect the responses, code changes and traces behind every result. A built-in chat workspace supports everyday coding and change review.
 
 [Download v2 for macOS (Apple Silicon)](https://github.com/rajat-blr/agent-workbench/releases/download/v2/Agent.Workbench-0.1.0-arm64.dmg) · [Release notes](https://github.com/rajat-blr/agent-workbench/releases/tag/v2)
 
 **v2 includes Evals.** The current source build adds visual comparisons and a recorded Zod + Hono demo. These newer source features are not a claim about the contents of the previously built installer. macOS Apple Silicon packaging is verified; other platforms are not release-verified.
 
+- **Multi-agent support:** works with both **Codex** (`codex`) and **Antigravity** (`agy`), with first-run onboarding, installed CLI version checks, and live background-agent detection.
 - **Controlled comparisons:** immutable task revisions, frozen suites and hashed configuration snapshots.
 - **Visual results:** score and timing charts, a case-by-configuration grid, and improvement, regression and failure filters.
 - **Inspectable evidence:** side-by-side responses, patches, grader output and execution traces with artifact checksums.
-- **Local execution:** disposable Git worktrees, held-out tests, bounded concurrency, cancellation and retained retry history.
+- **Local execution:** disposable Git worktrees, held-out tests, configurable concurrency and timeouts, cancellation, WebSocket live updates, and retained retry history.
 
 ## Real benchmark showcase
 
@@ -50,9 +51,11 @@ Graders support command execution, file assertions, and diff constraints such as
 
 ### Configurations and experiments
 
-Capture immutable configuration snapshots, then compare them on the same frozen suite. Snapshots record model, reasoning effort, instruction preamble, sandbox/network policy, discovered instruction files, and detected CLI version. Configuration diffs expose changed inputs before launch.
+Capture immutable configuration snapshots for **Codex** or **Antigravity**, then compare them on the same frozen suite. Snapshots record provider, model, reasoning effort, instruction preamble, sandbox/network policy, discovered instruction files, and detected CLI version. Configuration diffs expose changed inputs before launch.
 
-Preflight checks the experiment inputs before execution. Choose configurations, samples per case, concurrency, and a per-attempt timeout; start or cancel the queue, explicitly resume interrupted work, or retry an attempt. Retries retain the original attempt and evidence rather than overwriting history.
+The guided **New evaluation** wizard supports creating a new task (with quote-aware command arguments), selecting multiple published tasks, or reusing a frozen suite, and comparing across reasoning effort, coding agents (**Codex vs Antigravity**), models, or instruction preambles.
+
+Preflight checks the experiment inputs before execution. Choose configurations, samples per case (1–10), concurrency (1–4), and a per-attempt timeout (30–7200s); start or cancel the queue, explicitly resume interrupted work, or retry an attempt. Eval catalog changes push live over WebSocket (`eval.catalog.changed`) without polling, and retries retain the original attempt and evidence rather than overwriting history.
 
 ### Results and evidence
 
@@ -78,9 +81,10 @@ Recognizable credential assignments and bearer/API-key patterns are redacted, bu
 
 ## Install the desktop app
 
-1. Install the Codex CLI separately and authenticate with `codex login`.
+1. Install at least one supported coding agent CLI (**Codex** via `codex login` or **Antigravity** via `agy login`).
 2. Open the downloaded DMG and drag Agent Workbench to Applications.
-3. Launch the app and add a workspace folder. Switch to **Evals lab** to create an evaluation, or use **Chat workspace** for coding.
+3. Launch the app. On first launch, Agent Workbench scans installed CLIs and background-running agents and asks you to select your default coding agent (switchable anytime from the top bar).
+4. Add a workspace folder and switch to **Evals lab** to create an evaluation, or use **Chat workspace** for coding.
 
 For a new evaluation, select a repository, define and validate a task, capture configurations and start the comparison. Open **Evals lab → Evaluations → Open results** to review completed runs. The recorded portfolio dataset is bundled with the browser demo; a fresh desktop installation does not automatically import it into its local database.
 
@@ -107,7 +111,7 @@ Electron normally stores `agent-workbench.db` in its OS application-data directo
 
 History is local to the computer: there is no cloud sync or built-in backup/restore UI. Preserve the database and artifact directory together when backing up. Deleting application data deletes local history and evidence. Codex may communicate with OpenAI services through your CLI authentication; local-first does not mean model execution is offline.
 
-The backend rejects `danger-full-access` and passes a filtered environment to Codex. Command scorers retain up to 4 MiB per output stream, with bounded previews and full-output artifacts within that cap. Exceeding it is an infrastructure/unavailable result. On macOS/POSIX, scorer cancellation and timeout terminate the process group. Hard-crash reconciliation does not guarantee orphan-agent termination.
+The backend rejects `danger-full-access` and passes a filtered environment to coding agents (`codex exec --json` and `agy --output-format stream-json`). Command scorers spool stdout/stderr to temporary files above 64 KiB and retain up to 32 MiB per stream when artifact storage is active (4 MiB default in standalone mode), with bounded previews and full-output artifacts within that cap. Exceeding the cap is an infrastructure/unavailable result. On macOS/POSIX, scorer cancellation and timeout terminate the process group, and startup crash reconciliation verifies interrupted agent PIDs and signals surviving process groups.
 
 Phase durations use the event-loop clock to match timeout enforcement. Host sleep can consume timeout budget with a sleep-inclusive clock; prevent sleep during real comparisons. Historical measurements are not rewritten by later fixes.
 
@@ -132,7 +136,8 @@ Common overrides:
 
 | Setting | Purpose |
 | --- | --- |
-| `CODEX_COMMAND`, `CODEX_MODEL` | CLI executable and optional default model |
+| `CODEX_COMMAND`, `CODEX_MODEL` | Codex CLI executable and optional default model |
+| `ANTIGRAVITY_COMMAND`, `ANTIGRAVITY_MODEL` | Antigravity CLI executable (`agy`) and optional default model |
 | `AGENT_SANDBOX`, `AGENT_TIMEOUT_SECONDS` | Chat sandbox and runtime limit; defaults: `workspace-write`, 3600 seconds |
 | `DATABASE_URL` | Alternate SQLite location |
 | `ARTIFACT_DIRECTORY`, `EVAL_WORKTREE_DIRECTORY` | Alternate evidence and disposable-worktree roots |

@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 import secrets
-from contextlib import asynccontextmanager
+import signal
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +22,11 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_runtime import AgentRuntimeManager, CodexAgentAdapter
+from agent_runtime import (
+    AgentRuntimeManager,
+    AntigravityAgentAdapter,
+    CodexAgentAdapter,
+)
 from artifacts import ArtifactStore, StoredArtifact
 from database import SessionLocal, engine, get_db, models
 from database.migrations import run_migrations
@@ -39,6 +44,7 @@ from evals.worktrees import WorktreeService
 from event_broker import AgentEvent, EventBroker
 from event_payloads import event_payload_preview
 from rpc_contract import RESULT_ADAPTERS, RPC_METHODS
+from rpc_handlers.agent import AgentHandlers
 from rpc_handlers.common import RpcMethodError
 from rpc_handlers.health import HealthHandlers
 from rpc_handlers.run import RunHandlers
@@ -62,7 +68,9 @@ def _rpc_error(
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
-class RpcDispatcher(HealthHandlers, WorkspaceHandlers, SessionHandlers, RunHandlers):
+class RpcDispatcher(
+    HealthHandlers, AgentHandlers, WorkspaceHandlers, SessionHandlers, RunHandlers
+):
     def __init__(
         self,
         runtime: AgentRuntimeManager,
@@ -89,6 +97,11 @@ class RpcDispatcher(HealthHandlers, WorkspaceHandlers, SessionHandlers, RunHandl
             self.eval_scheduler,
             artifact_store,
             cli_command=settings.codex_command,
+            event_broker=event_broker,
+            provider_commands={
+                "codex": settings.codex_command,
+                "antigravity": settings.antigravity_command,
+            },
         )
         self._repository_import_locks: dict[str, asyncio.Lock] = {}
         self._workspace_locks: dict[int, asyncio.Lock] = {}
@@ -278,16 +291,52 @@ async def persist_artifact(run_id: int, artifact: StoredArtifact) -> dict[str, A
         return RunArtifactRecord.model_validate(record).model_dump(mode="json")
 
 
+async def _reap_orphaned_agent_pids(pids: list[int]) -> None:
+    if os.name == "nt" or not pids:
+        return
+    current_pid = os.getpid()
+    for pid in set(pids):
+        if pid <= 1 or pid == current_pid:
+            continue
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ps",
+                "-p",
+                str(pid),
+                "-o",
+                "command=",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2)
+        except (FileNotFoundError, OSError, TimeoutError):
+            continue
+        cmdline = stdout.decode(errors="replace").strip().lower()
+        if proc.returncode != 0 or not cmdline:
+            continue
+        if (
+            "codex" not in cmdline
+            and "agy" not in cmdline
+            and "antigravity" not in cmdline
+            and "fake_agent" not in cmdline
+        ):
+            continue
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+
+
 async def reconcile_interrupted_runs() -> None:
     async with SessionLocal() as db:
         now = datetime.now(UTC)
-        interrupted_run_ids = (
-            await db.scalars(
-                select(models.Run.id).where(
+        interrupted_rows = (
+            await db.execute(
+                select(models.Run.id, models.Run.pid).where(
                     models.Run.status.in_(("queued", "running", "stopping"))
                 )
             )
         ).all()
+        interrupted_run_ids = [row[0] for row in interrupted_rows]
+        interrupted_pids = [row[1] for row in interrupted_rows if row[1] is not None]
         await db.execute(
             update(models.Run)
             .where(models.Run.status.in_(("queued", "running", "stopping")))
@@ -315,6 +364,7 @@ async def reconcile_interrupted_runs() -> None:
                 )
             )
         await db.commit()
+    await _reap_orphaned_agent_pids(interrupted_pids)
 
 
 @asynccontextmanager
@@ -333,6 +383,11 @@ async def lifespan(app: FastAPI):
         sandbox=settings.agent_sandbox,
         skip_git_repo_check=settings.codex_skip_git_repo_check,
     )
+    antigravity_adapter = AntigravityAgentAdapter(
+        command=settings.antigravity_command,
+        model=settings.antigravity_model,
+        sandbox=settings.agent_sandbox,
+    )
     diff_service = RunDiffService(SessionLocal)
     artifact_store = ArtifactStore(settings.resolved_artifact_directory)
     runtime = AgentRuntimeManager(
@@ -343,6 +398,7 @@ async def lifespan(app: FastAPI):
         diff_finalizer=lambda run_id: diff_service.refresh(run_id, final=True),
         artifact_store=artifact_store,
         artifact_persister=persist_artifact,
+        adapters={"codex": adapter, "antigravity": antigravity_adapter},
     )
     app.state.broker = broker
     app.state.runtime = runtime
@@ -460,6 +516,23 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     }
                 )
 
+    async def forward_eval_catalog(ready: asyncio.Event) -> None:
+        async with app.state.broker.subscribe_eval_catalog() as queue:
+            ready.set()
+            while True:
+                event = await queue.get()
+                await send_json(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "eval.catalog.changed",
+                        "params": event,
+                    }
+                )
+
+    catalog_ready = asyncio.Event()
+    catalog_task = asyncio.create_task(forward_eval_catalog(catalog_ready))
+    await catalog_ready.wait()
+
     try:
         while True:
             raw_request = await websocket.receive_text()
@@ -506,11 +579,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        catalog_task.cancel()
         for task in subscriptions.values():
             task.cancel()
         for task in experiment_subscriptions.values():
             task.cancel()
         await asyncio.gather(
+            catalog_task,
             *subscriptions.values(),
             *experiment_subscriptions.values(),
             return_exceptions=True,

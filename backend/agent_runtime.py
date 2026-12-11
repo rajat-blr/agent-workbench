@@ -191,6 +191,112 @@ class CodexAgentAdapter:
         return process
 
 
+class AntigravityAgentAdapter:
+    def __init__(
+        self,
+        command: str = "agy",
+        model: str | None = None,
+        sandbox: SandboxMode = "workspace-write",
+    ) -> None:
+        if sandbox not in {"read-only", "workspace-write"}:
+            raise ValueError("Antigravity sandbox must be read-only or workspace-write")
+        self.command = command
+        self.model = model
+        self.sandbox = sandbox
+
+    def build_command(
+        self,
+        workspace_path: str,
+        prompt: str,
+        thread_id: str | None,
+        options: ExecutionOptions | None = None,
+    ) -> list[str]:
+        options = options or ExecutionOptions()
+        sandbox = options.sandbox or self.sandbox
+        if sandbox not in {"read-only", "workspace-write"}:
+            raise ValueError("Antigravity sandbox must be read-only or workspace-write")
+        command = [
+            self.command,
+            "--output-format",
+            "stream-json",
+            "--sandbox",
+            "--mode",
+            "plan" if sandbox == "read-only" else "accept-edits",
+        ]
+        model = options.model if options.model is not None else self.model
+        if model:
+            command.extend(["--model", model])
+        if options.reasoning_effort:
+            effort = (
+                "low"
+                if options.reasoning_effort == "minimal"
+                else options.reasoning_effort
+            )
+            command.extend(["--effort", effort])
+        if thread_id:
+            command.extend(["--conversation", thread_id])
+        command.extend(["--print", prompt])
+        return command
+
+    @staticmethod
+    def build_environment(options: ExecutionOptions | None = None) -> dict[str, str]:
+        options = options or ExecutionOptions()
+        safe_environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key
+            in {
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "LC_CTYPE",
+                "LOGNAME",
+                "PATH",
+                "SHELL",
+                "SSH_AUTH_SOCK",
+                "TERM",
+                "TMPDIR",
+                "USER",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+            }
+        }
+        safe_environment.update(options.environment)
+        return safe_environment
+
+    async def start(
+        self,
+        workspace_path: str,
+        prompt: str,
+        thread_id: str | None = None,
+        options: ExecutionOptions | None = None,
+    ) -> asyncio.subprocess.Process:
+        options = options or ExecutionOptions()
+        safe_environment = self.build_environment(options)
+        process_options: dict[str, Any] = {}
+        if os.name != "nt":
+            process_options["start_new_session"] = True
+        try:
+            return await asyncio.create_subprocess_exec(
+                *self.build_command(workspace_path, prompt, thread_id, options),
+                cwd=workspace_path,
+                env=safe_environment,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=1024 * 1024,
+                **process_options,
+            )
+        except FileNotFoundError:
+            raise RuntimeError(
+                "Antigravity CLI (agy) was not found. Install Antigravity and sign in before sending a message."
+            ) from None
+        except PermissionError:
+            raise RuntimeError(
+                "Antigravity CLI (agy) was found but could not be executed. Check its file permissions."
+            ) from None
+
+
 @dataclass
 class RunningAgent:
     run_id: int
@@ -214,9 +320,13 @@ class AgentRuntimeManager:
         diff_finalizer: DiffFinalizer | None = None,
         artifact_store: ArtifactStore | None = None,
         artifact_persister: ArtifactPersister | None = None,
+        adapters: Mapping[str, AgentAdapter] | None = None,
     ) -> None:
         self.broker = broker
         self.adapter = adapter
+        self.adapters: dict[str, AgentAdapter] = {"codex": adapter}
+        if adapters:
+            self.adapters.update(adapters)
         self.persist_event = persist_event
         self.timeout_seconds = timeout_seconds
         self.diff_finalizer = diff_finalizer
@@ -264,6 +374,7 @@ class AgentRuntimeManager:
         *,
         mode: str = "chat",
         execution: ExecutionOptions | None = None,
+        provider: str = "codex",
     ) -> None:
         async with self._lock:
             existing = self._agents.get(run_id)
@@ -283,7 +394,8 @@ class AgentRuntimeManager:
             )
             try:
                 execution = execution or ExecutionOptions()
-                process = await self.adapter.start(
+                selected_adapter = self.adapters.get(provider) or self.adapter
+                process = await selected_adapter.start(
                     workspace_path, agent_prompt, thread_id, execution
                 )
             except Exception:
@@ -405,9 +517,18 @@ class AgentRuntimeManager:
             except json.JSONDecodeError:
                 await self._emit(session_id, run_id, "codex.output", {"content": text})
                 continue
-            if not isinstance(message, dict) or not isinstance(
-                message.get("type"), str
-            ):
+            if not isinstance(message, dict):
+                await self._emit(session_id, run_id, "codex.output", {"content": text})
+                continue
+            if isinstance(message.get("event"), str):
+                map_emitted = (
+                    await self._handle_antigravity_event(
+                        session_id, run_id, message, workspace_path, mode
+                    )
+                    or map_emitted
+                )
+                continue
+            if not isinstance(message.get("type"), str):
                 await self._emit(session_id, run_id, "codex.output", {"content": text})
                 continue
             raw_type = message["type"]
@@ -455,6 +576,110 @@ class AgentRuntimeManager:
                 "artifact.map_unavailable",
                 {"reason": "Codex did not return a valid codebase map"},
             )
+
+    async def _handle_antigravity_event(
+        self,
+        session_id: int | None,
+        run_id: int,
+        message: dict[str, Any],
+        workspace_path: str,
+        mode: str,
+    ) -> bool:
+        event_name = message.get("event")
+        if event_name == "init":
+            conversation_id = message.get("conversation_id")
+            if isinstance(conversation_id, str) and conversation_id:
+                await self._emit(
+                    session_id,
+                    run_id,
+                    "codex.thread.started",
+                    {"thread_id": conversation_id, "provider": "antigravity"},
+                )
+            return False
+        if event_name == "step_update":
+            step = message.get("step_update")
+            if not isinstance(step, dict):
+                return False
+            step_type = str(step.get("step_type") or "")
+            if step_type == "user_input":
+                return False
+            step_index = step.get("step_index", 0)
+            state = str(step.get("state") or "")
+            item_id = f"agy-step-{step_index}"
+            if step_type == "agent_response":
+                item: dict[str, Any] = {
+                    "id": item_id,
+                    "type": "agent_message",
+                    "text": str(step.get("text_delta") or ""),
+                }
+            elif "command" in step_type:
+                item = {
+                    "id": item_id,
+                    "type": "command_execution",
+                    "command": str(step.get("command") or step_type),
+                    "output": str(step.get("output") or ""),
+                }
+            elif "file" in step_type or "edit" in step_type or "write" in step_type:
+                item = {
+                    "id": item_id,
+                    "type": "file_change",
+                    "changes": step.get("changes") or [],
+                }
+            else:
+                item = {
+                    "id": item_id,
+                    "type": "tool_call",
+                    "name": step_type or "step",
+                }
+            event_type = (
+                "codex.item.completed" if state == "DONE" else "codex.item.started"
+            )
+            await self._emit(session_id, run_id, event_type, {"item": item}, item_id)
+            return False
+        if event_name == "result":
+            result = message.get("result")
+            if not isinstance(result, dict):
+                return False
+            map_emitted = False
+            response_text = result.get("response")
+            if isinstance(response_text, str) and response_text.strip():
+                content = response_text.strip()
+                if mode == "map":
+                    content, map_data = extract_codebase_map(content, workspace_path)
+                else:
+                    map_data = None
+                if content:
+                    await self._emit(
+                        session_id,
+                        run_id,
+                        "assistant.text",
+                        {"content": content},
+                    )
+                if map_data:
+                    map_emitted = True
+                    await self._emit(
+                        session_id,
+                        run_id,
+                        "artifact.codebase_map",
+                        map_data,
+                    )
+            raw_usage = result.get("usage")
+            usage: dict[str, Any] = {}
+            if isinstance(raw_usage, dict):
+                usage = {
+                    "input_tokens": raw_usage.get("input_tokens"),
+                    "cached_input_tokens": raw_usage.get("cache_read_tokens"),
+                    "output_tokens": raw_usage.get("output_tokens"),
+                    "reasoning_output_tokens": raw_usage.get("thinking_tokens"),
+                }
+            await self._emit(
+                session_id,
+                run_id,
+                "codex.turn.completed",
+                {"usage": usage, "provider": "antigravity"},
+            )
+            return map_emitted
+        return False
 
     @staticmethod
     async def _stdout_lines(

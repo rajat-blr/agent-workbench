@@ -14,6 +14,8 @@ from .v0007_eval_steps import FINGERPRINT as V7_FINGERPRINT
 from .v0007_eval_steps import upgrade as upgrade_v7
 from .v0008_eval_progress_events import FINGERPRINT as V8_FINGERPRINT
 from .v0008_eval_progress_events import upgrade as upgrade_v8
+from .v0009_multi_agent_providers import FINGERPRINT as V9_FINGERPRINT
+from .v0009_multi_agent_providers import upgrade as upgrade_v9
 
 __all__ = [
     "V1_FINGERPRINT",
@@ -24,6 +26,7 @@ __all__ = [
     "V6_FINGERPRINT",
     "V7_FINGERPRINT",
     "V8_FINGERPRINT",
+    "V9_FINGERPRINT",
     "upgrade_v1",
     "upgrade_v2",
     "upgrade_v3",
@@ -32,4 +35,5 @@ __all__ = [
     "upgrade_v6",
     "upgrade_v7",
     "upgrade_v8",
+    "upgrade_v9",
 ]

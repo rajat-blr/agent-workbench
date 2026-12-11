@@ -1,6 +1,6 @@
 from typing import Literal
 
-AgentProvider = Literal["codex"]
+AgentProvider = Literal["codex", "antigravity"]
 SessionStatus = Literal[
     "idle", "running", "stopping", "completed", "failed", "cancelled"
 ]

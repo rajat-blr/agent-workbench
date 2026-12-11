@@ -92,6 +92,7 @@ def _config_payload(
         "snapshot": {
             "id": snapshot.id,
             "content_hash": snapshot.content_hash,
+            "provider": getattr(snapshot, "provider", "codex"),
             "model": snapshot.model,
             "reasoning_effort": snapshot.reasoning_effort,
             "instructions": snapshot.instructions_json,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import './App.css'
 import './refinement.css'
+import { AgentOnboardingModal } from './AgentOnboardingModal'
 import { AppHeader } from './AppHeader'
 import { CodebaseMapView } from './CodebaseMapView'
 import { ConversationPane } from './ConversationPane'
@@ -12,6 +13,7 @@ import { WorkPanel } from './WorkPanel'
 import { WorkspaceSidebar } from './WorkspaceSidebar'
 import { isDemoMode, rpcClient } from './runtime'
 import type { ConnectionStatus, GitStatus, RunDiff, Session, Workspace } from './runtime'
+import type { AgentProviderInfo, AgentProvidersListResult } from './generated/rpcContract'
 import { eventStatus, fetchFullHistory, LatestRequest } from './chatSync'
 import { fetchCatalog, sortSessions, sortWorkspaces } from './catalogPagination'
 import { useChatSync } from './useChatSync'
@@ -40,6 +42,10 @@ function App() {
   const [showActivity, setShowActivity] = useState(() => localStorage.getItem('showActivity') !== 'false')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true')
   const [showSettings, setShowSettings] = useState(false)
+  const [agentDiscovery, setAgentDiscovery] = useState<AgentProvidersListResult | null>(null)
+  const [showAgentOnboarding, setShowAgentOnboarding] = useState(false)
+  const [savingAgent, setSavingAgent] = useState(false)
+  const [refreshingAgents, setRefreshingAgents] = useState(false)
   const [showMap, setShowMap] = useState(false)
   const [workspaceMenuId, setWorkspaceMenuId] = useState<number | null>(null)
   const [sessionMenuId, setSessionMenuId] = useState<number | null>(null)
@@ -373,11 +379,66 @@ function App() {
     finally { setCreatingEval(false) }
   }
 
+  const refreshAgents = useCallback(async () => {
+    if (isDemoMode || !live) return
+    setRefreshingAgents(true)
+    try {
+      const discovery = await rpcClient.request('agent.providers.list')
+      setAgentDiscovery(discovery)
+      if (!discovery.onboarding_completed) setShowAgentOnboarding(true)
+    } catch { /* Ignore background discovery errors. */ }
+    finally { setRefreshingAgents(false) }
+  }, [live])
+
+  useEffect(() => {
+    if (!live || isDemoMode) return
+    let cancelled = false
+    void rpcClient.request('agent.providers.list').then((discovery) => {
+      if (cancelled) return
+      setAgentDiscovery(discovery)
+      if (!discovery.onboarding_completed) setShowAgentOnboarding(true)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [live])
+
+  const saveAgentPreference = async (provider: AgentProviderInfo['id']) => {
+    setSavingAgent(true)
+    try {
+      const updated = await rpcClient.request('agent.preferences.set', {
+        default_provider: provider,
+        onboarding_completed: true,
+      })
+      setAgentDiscovery((current) => current ? {
+        ...current,
+        default_provider: updated.default_provider,
+        onboarding_completed: updated.onboarding_completed,
+      } : current)
+      setShowAgentOnboarding(false)
+      setError(null)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save coding agent preference.')
+    } finally {
+      setSavingAgent(false)
+    }
+  }
+
+  const defaultProvider = agentDiscovery?.default_provider ?? 'codex'
+  const activeAgentInfo = agentDiscovery?.providers.find((item) => item.id === defaultProvider)
+
   return (
     <main className="app-shell" onClick={() => { setWorkspaceMenuId(null); setSessionMenuId(null) }}>
-      <AppHeader connection={connection} demo={isDemoMode} mode={productMode} onModeChange={setProductMode} onOpenSettings={() => setShowSettings(true)} />
+      <AppHeader
+        connection={connection}
+        demo={isDemoMode}
+        mode={productMode}
+        activeAgentLabel={activeAgentInfo?.name ?? (defaultProvider === 'antigravity' ? 'Antigravity' : 'Codex')}
+        backgroundAgentDetected={Boolean(agentDiscovery?.detected_background_provider)}
+        onModeChange={setProductMode}
+        onOpenAgentPicker={() => { void refreshAgents(); setShowAgentOnboarding(true) }}
+        onOpenSettings={() => setShowSettings(true)}
+      />
 
-      {productMode === 'evals' ? <EvalsMode live={live} demo={isDemoMode} workspaces={workspaces} onWorkspaceAdded={(workspace) => setWorkspaces((current) => [workspace, ...current.filter((item) => item.id !== workspace.id)])} /> : <div className={`workspace-grid ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${showActivity ? '' : 'activity-hidden'}`}>
+      {productMode === 'evals' ? <EvalsMode live={live} demo={isDemoMode} workspaces={workspaces} defaultProvider={defaultProvider} onWorkspaceAdded={(workspace) => setWorkspaces((current) => [workspace, ...current.filter((item) => item.id !== workspace.id)])} /> : <div className={`workspace-grid ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${showActivity ? '' : 'activity-hidden'}`}>
         {!sidebarCollapsed && <WorkspaceSidebar workspaces={workspaces} sessions={groupedSessions} activeWorkspaceId={activeWorkspace.id} activeSessionId={activeSession.id} live={live} workspaceMenuId={workspaceMenuId} sessionMenuId={sessionMenuId} onWorkspaceMenuChange={setWorkspaceMenuId} onSessionMenuChange={setSessionMenuId} onAddWorkspace={() => void chooseWorkspace()} onSelectWorkspace={selectWorkspace} onRenameWorkspace={(workspace) => void renameWorkspace(workspace)} onRemoveWorkspace={(workspace) => void removeWorkspace(workspace)} onCreateSession={() => void createSession()} onSelectSession={selectSession} onDeleteSession={(session) => void deleteSession(session)} onCollapse={() => setSidebarCollapsed(true)} />}
 
         <ConversationPane workspace={activeWorkspace} session={currentSession} messages={messages} prompt={prompt} live={live} error={error} conversationScrollRef={conversationScrollRef} onPromptChange={setPrompt} onSend={() => void sendPrompt()} onMapCodebase={() => void sendPrompt('Explain this codebase and map its main components and data flow.', 'map')} onStop={() => void stopSession()} onDismissError={() => setError(null)} onAddWorkspace={() => void chooseWorkspace()} />
@@ -387,6 +448,17 @@ function App() {
         {!showActivity && <button className="show-activity" onClick={() => setShowActivity(true)} aria-label="Show activity"><Activity size={16} /></button>}
       </div>}
 
+      {showAgentOnboarding && agentDiscovery && !isDemoMode && (
+        <AgentOnboardingModal
+          discovery={agentDiscovery}
+          saving={savingAgent}
+          refreshing={refreshingAgents}
+          canDismiss={agentDiscovery.onboarding_completed}
+          onRefresh={() => void refreshAgents()}
+          onConfirm={(provider) => void saveAgentPreference(provider)}
+          onClose={() => setShowAgentOnboarding(false)}
+        />
+      )}
       {showSettings && <SettingsDialog connection={connection} workspace={activeWorkspace} showSidebar={!sidebarCollapsed} showActivity={showActivity} checkingBackend={checkingBackend} syncing={syncing} canSync={Boolean(currentSession.id) && live} demo={isDemoMode} onToggleSidebar={(show) => setSidebarCollapsed(!show)} onToggleActivity={setShowActivity} onCheckBackend={() => void checkBackend()} onSync={() => void syncSession()} onClose={() => setShowSettings(false)} />}
       {showMap && workSummary.map && <CodebaseMapView map={workSummary.map} onClose={() => setShowMap(false)} onOpenFile={(file) => void revealMapFile(file)} />}
       {reviewDiff && <RunDiffView diff={reviewDiff} demo={isDemoMode} onClose={() => setReviewDiff(null)} onDecision={(action) => decideRunDiff(reviewDiff.run_id, action)} />}

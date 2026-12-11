@@ -10,6 +10,7 @@ export class RpcClient {
   private pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void }>()
   private eventHandler: EventHandler | null = null
   private experimentEventHandler: ExperimentEventHandler | null = null
+  private evalCatalogHandler: (() => void) | null = null
   private statusHandler: ((status: ConnectionStatus) => void) | null = null
   private reconnectTimer: number | undefined
   private endpoint = 'ws://127.0.0.1:8000/ws'
@@ -80,6 +81,10 @@ export class RpcClient {
       this.experimentEventHandler?.(message.params as EvalExperimentEvent)
       return
     }
+    if ('method' in message && message.method === 'eval.catalog.changed') {
+      this.evalCatalogHandler?.()
+      return
+    }
     if (!('id' in message) || typeof message.id !== 'number') return
     const request = this.pending.get(message.id)
     if (!request) return
@@ -117,6 +122,7 @@ export class RpcClient {
 
   onEvent(handler: EventHandler) { this.eventHandler = handler }
   onExperimentEvent(handler: ExperimentEventHandler | null) { this.experimentEventHandler = handler }
+  onEvalCatalogChanged(handler: (() => void) | null) { this.evalCatalogHandler = handler }
   onStatus(handler: (status: ConnectionStatus) => void) { this.statusHandler = handler }
   private rejectPending(error: Error) {
     for (const request of this.pending.values()) request.reject(error)

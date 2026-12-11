@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_discovery import probe_cli_version, resolve_executable
 from database import models
 from database.schemas import EvalConfigCapture, EvalConfigDiffParams, EvalConfigIdParams
 from evals.common import EvalServiceError, _config_payload, _params, _redact
@@ -86,7 +87,19 @@ class ConfigsHandlers:
                     "detail": "No workspace selected; instruction files were not captured",
                 }
             )
-        cli_version = await detect_cli_version(self.cli_command)
+        provider_commands = getattr(self, "provider_commands", None) or {}
+        if values.provider == "codex":
+            cli_version = await detect_cli_version(
+                provider_commands.get("codex") or self.cli_command
+            )
+        else:
+            executable = await asyncio.to_thread(
+                resolve_executable,
+                provider_commands.get(values.provider) or "agy",
+            )
+            cli_version = await probe_cli_version(
+                executable, r"(?:agy\s+|antigravity\s+)?\d[\w.+-]*"
+            )
         if values.cli_version:
             observations.append(
                 {
@@ -111,6 +124,7 @@ class ConfigsHandlers:
         await db.flush()
         content = _redact(
             {
+                "provider": values.provider,
                 "model": values.model,
                 "reasoning_effort": values.reasoning_effort,
                 "instructions": instructions,
@@ -128,6 +142,7 @@ class ConfigsHandlers:
             content_hash=hashlib.sha256(
                 json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest(),
+            provider=values.provider,
             model=content["model"],
             reasoning_effort=content["reasoning_effort"],
             instructions_json=content["instructions"],
@@ -187,6 +202,7 @@ class ConfigsHandlers:
         if not left or not right:
             raise EvalServiceError(-32004, "Configuration snapshot not found")
         fields = (
+            "provider",
             "model",
             "reasoning_effort",
             "instructions_json",

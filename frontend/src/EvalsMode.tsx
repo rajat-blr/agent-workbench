@@ -8,6 +8,7 @@ import { EvalTraceView } from './EvalTraceView'
 import { EvalConfigDiff } from './EvalConfigDiff'
 import { EvalGuide } from './EvalGuide'
 import { EvalRepositoryImport } from './EvalRepositoryImport'
+import { formatCommandArgs, parseCommandArgs } from './commandArgs'
 
 type Section = 'guided' | 'experiments' | 'cases' | 'suites' | 'configurations'
 
@@ -15,6 +16,7 @@ type Props = {
   live: boolean
   demo: boolean
   workspaces: Workspace[]
+  defaultProvider?: 'codex' | 'antigravity'
   onWorkspaceAdded: (workspace: Workspace) => void
 }
 
@@ -26,7 +28,7 @@ const navigation: { id: Section; label: string; icon: typeof Beaker }[] = [
   { id: 'configurations', label: 'Configurations', icon: Settings2 },
 ]
 
-export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
+export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', onWorkspaceAdded }: Props) {
   const [section, setSection] = useState<Section>('experiments')
   const [guideVersion, setGuideVersion] = useState(0)
   const [showRepositoryImport, setShowRepositoryImport] = useState(false)
@@ -50,6 +52,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
   const [configs, setConfigs] = useState<EvalConfig[]>([])
   const [newSuiteName, setNewSuiteName] = useState('')
   const [newConfigName, setNewConfigName] = useState('')
+  const [configProvider, setConfigProvider] = useState<'codex' | 'antigravity'>(defaultProvider)
   const [configModel, setConfigModel] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('medium')
   const [configPreamble, setConfigPreamble] = useState('')
@@ -61,6 +64,8 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
   const [configAId, setConfigAId] = useState(0)
   const [configBId, setConfigBId] = useState(0)
   const [samples, setSamples] = useState(1)
+  const [concurrency, setConcurrency] = useState(1)
+  const [timeoutSeconds, setTimeoutSeconds] = useState(1800)
   const [preflight, setPreflight] = useState<EvalPreflight | null>(null)
   const [selectedExperiment, setSelectedExperiment] = useState<EvalExperiment | null>(null)
   const [selectedAttempt, setSelectedAttempt] = useState<EvalAttemptDetail | null>(null)
@@ -95,13 +100,16 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
     })
     }
     refresh()
-    // Subscriptions cover known running experiments; discover API-created records too.
-    const timer = demo ? undefined : window.setInterval(refresh, 10_000)
-    if (!demo) window.addEventListener('focus', refresh)
+    if (!demo) {
+      rpcClient.onEvalCatalogChanged(refresh)
+      window.addEventListener('focus', refresh)
+    }
     return () => {
       cancelled = true
-      window.clearInterval(timer)
-      window.removeEventListener('focus', refresh)
+      if (!demo) {
+        rpcClient.onEvalCatalogChanged(null)
+        window.removeEventListener('focus', refresh)
+      }
     }
   }, [live, demo])
 
@@ -154,16 +162,23 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
     setBaseExpectation(typeof evalCase.latest_revision.path_policy.base_expectation === 'string' ? evalCase.latest_revision.path_policy.base_expectation : 'required_scorer_fails')
     const command = evalCase.latest_revision.scorer_spec.find((scorer) => scorer.type === 'command')
     const candidates = evalCase.latest_revision.validation_details.candidate_verifier_commands
-    setVerifierCommand(Array.isArray(command?.argv) ? command.argv.join(' ') : Array.isArray(candidates) && typeof candidates[0] === 'string' ? candidates[0] : '')
+    setVerifierCommand(Array.isArray(command?.argv) ? formatCommandArgs(command.argv as string[]) : Array.isArray(candidates) && typeof candidates[0] === 'string' ? candidates[0] : '')
   }
   const saveDraft = async (evalCase: EvalCase) => {
     if (!evalCase.latest_revision) return
-    const argv = verifierCommand.trim().split(/\s+/).filter(Boolean); setLoading(true)
+    let argv: string[]
+    try {
+      argv = parseCommandArgs(verifierCommand)
+    } catch (parseError) {
+      setError(parseError instanceof Error ? parseError.message : 'Invalid verifier command.')
+      return
+    }
+    setLoading(true)
     try {
       const verifierUpdate = clearHeldOut ? { verifier_files: [] } : heldOutPath.trim() ? { verifier_files: [{ path: heldOutPath.trim(), content: heldOutContent }] } : {}
       const existing = evalCase.latest_revision.scorer_spec
       const commandIndex = existing.findIndex((scorer) => scorer.type === 'command')
-      const original = commandIndex < 0 ? '' : (existing[commandIndex].argv as string[]).join(' ')
+      const original = commandIndex < 0 ? '' : formatCommandArgs(existing[commandIndex].argv as string[])
       // Prompt-only edits must preserve every scorer and its original options.
       const scorerUpdate = verifierCommand.trim() === original ? {} : { scorer_spec: commandIndex < 0
         ? [...existing, ...(argv.length ? [{ type: 'command', key: 'verifier', argv }] : [])]
@@ -210,7 +225,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
   const captureConfig = async () => {
     if (!newConfigName.trim()) return
     setLoading(true)
-    try { const config = await rpcClient.request('eval.config.capture', { name: newConfigName.trim(), workspace_id: configCaptureWorkspace || undefined, model: configModel.trim() || null, reasoning_effort: reasoningEffort, instruction_preamble: configPreamble, sandbox_policy: { mode: configSandbox, network: false } }); setConfigs((current) => [config, ...current]); setNewConfigName(''); setConfigModel(''); setConfigPreamble(''); setError(null) }
+    try { const config = await rpcClient.request('eval.config.capture', { name: newConfigName.trim(), workspace_id: configCaptureWorkspace || undefined, provider: configProvider, model: configModel.trim() || null, reasoning_effort: reasoningEffort, instruction_preamble: configPreamble, sandbox_policy: { mode: configSandbox, network: false } }); setConfigs((current) => [config, ...current]); setNewConfigName(''); setConfigModel(''); setConfigPreamble(''); setError(null) }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not capture the configuration.') }
     finally { setLoading(false) }
   }
@@ -218,7 +233,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
     const selectedSuite = suiteVersionId
     const selectedA = configAId
     const selectedB = configBId
-    return { name: experimentName.trim(), suite_version_id: selectedSuite, config_snapshot_ids: [selectedA, selectedB].filter((id, index, values) => id && values.indexOf(id) === index), samples_per_case: samples, concurrency: 1, timeout_seconds: 1800 }
+    return { name: experimentName.trim(), suite_version_id: selectedSuite, config_snapshot_ids: [selectedA, selectedB].filter((id, index, values) => id && values.indexOf(id) === index), samples_per_case: samples, concurrency, timeout_seconds: timeoutSeconds }
   }
   const reviewExperiment = async () => {
     setLoading(true)
@@ -301,7 +316,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
 
       {demo && <p className="evals-demo-notice">Recorded Zod + Hono comparison · 8 real attempts · read-only replay. Four cases demonstrate the workflow, not a model ranking.</p>}
       {!demo && <div hidden={section !== 'guided'}><EvalGuide key={guideVersion}
-        live={live} workspaces={workspaces} cases={cases} preferredWorkspaceId={importedWorkspace?.id}
+        live={live} workspaces={workspaces} cases={cases} suites={suites} defaultProvider={defaultProvider} preferredWorkspaceId={importedWorkspace?.id}
         onCase={(value) => setCases((current) => [value, ...current.filter((item) => item.id !== value.id)])}
         onSuite={(value) => setSuites((current) => [value, ...current.filter((item) => item.id !== value.id)])}
         onConfig={(value) => setConfigs((current) => [value, ...current.filter((item) => item.id !== value.id)])}
@@ -313,7 +328,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
       {section === 'experiments' && <>
         <div className="evals-page-header"><div><span className="eyebrow">Evals mode</span><h1>Evaluations</h1><p>Compare reasoning settings against the same tasks.</p></div>{!demo && <button className="primary-action" onClick={() => setSection('guided')}><Plus size={14} /> New evaluation</button>}</div>
         {error && <div className="evals-error">{error}</div>}
-{!demo && (<details className="eval-advanced-launch"><summary>Advanced setup · use existing suites and configurations</summary><div className="experiment-launch"><div className="experiment-fields"><input value={experimentName} onChange={(event) => { setExperimentName(event.target.value); setPreflight(null) }} placeholder="Experiment name (optional)" /><select value={suiteVersionId} onChange={(event) => { setSuiteVersionId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Select frozen suite</option>{suites.filter((suite) => suite.latest_version.status === 'frozen').map((suite) => <option key={suite.latest_version.id} value={suite.latest_version.id}>{suite.name} v{suite.latest_version.version}</option>)}</select><select value={configAId} onChange={(event) => { setConfigAId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Config A</option>{configs.map((config) => <option key={config.snapshot.id} value={config.snapshot.id}>{config.name} · {config.snapshot.reasoning_effort ?? 'default'} reasoning</option>)}</select><select value={configBId} onChange={(event) => { setConfigBId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Config B (optional)</option>{configs.map((config) => <option key={config.snapshot.id} value={config.snapshot.id}>{config.name} · {config.snapshot.reasoning_effort ?? 'default'} reasoning</option>)}</select><label>Samples<input type="number" min={1} max={10} value={samples} onChange={(event) => { setSamples(Number(event.target.value)); setPreflight(null) }} /></label></div>{preflight ? <div className="preflight-card"><div><span className="eyebrow">Preflight</span><strong>{preflight.attempt_count} attempts</strong><p>{preflight.case_count} cases × {preflight.config_count} configurations × {preflight.samples_per_case} samples</p></div><dl><div><dt>Isolation</dt><dd>{preflight.isolation}</dd></div><div><dt>Network</dt><dd>{preflight.network_enabled ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Differences</dt><dd>{preflight.configuration_differences.join(', ') || 'Single configuration'}</dd></div></dl>{preflight.warnings.map((warning) => <p className="preflight-warning" key={warning}>{warning}</p>)}<button className="primary-action" disabled={loading || !!preflight.invalid_case_revision_ids.length} onClick={() => void createExperiment()}>Create {preflight.attempt_count} attempts</button></div> : <button className="primary-action launch-review" disabled={loading || !live || !suiteVersionId || !configAId || !Number.isInteger(samples) || samples < 1 || samples > 10} onClick={() => void reviewExperiment()}>Review preflight</button>}</div></details>)}
+{!demo && (<details className="eval-advanced-launch"><summary>Advanced setup · use existing suites and configurations</summary><div className="experiment-launch"><div className="experiment-fields"><input value={experimentName} onChange={(event) => { setExperimentName(event.target.value); setPreflight(null) }} placeholder="Experiment name (optional)" /><select value={suiteVersionId} onChange={(event) => { setSuiteVersionId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Select frozen suite</option>{suites.filter((suite) => suite.latest_version.status === 'frozen').map((suite) => <option key={suite.latest_version.id} value={suite.latest_version.id}>{suite.name} v{suite.latest_version.version}</option>)}</select><select value={configAId} onChange={(event) => { setConfigAId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Config A</option>{configs.map((config) => <option key={config.snapshot.id} value={config.snapshot.id}>{config.name} · {config.snapshot.reasoning_effort ?? 'default'} reasoning</option>)}</select><select value={configBId} onChange={(event) => { setConfigBId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Config B (optional)</option>{configs.map((config) => <option key={config.snapshot.id} value={config.snapshot.id}>{config.name} · {config.snapshot.reasoning_effort ?? 'default'} reasoning</option>)}</select><label>Samples<input type="number" min={1} max={10} value={samples} onChange={(event) => { setSamples(Number(event.target.value)); setPreflight(null) }} /></label><label>Concurrency<input type="number" min={1} max={4} value={concurrency} onChange={(event) => { setConcurrency(Number(event.target.value)); setPreflight(null) }} /></label><label>Timeout (s)<input type="number" min={30} max={7200} value={timeoutSeconds} onChange={(event) => { setTimeoutSeconds(Number(event.target.value)); setPreflight(null) }} /></label></div>{preflight ? <div className="preflight-card"><div><span className="eyebrow">Preflight</span><strong>{preflight.attempt_count} attempts</strong><p>{preflight.case_count} cases × {preflight.config_count} configurations × {preflight.samples_per_case} samples</p></div><dl><div><dt>Isolation</dt><dd>{preflight.isolation}</dd></div><div><dt>Network</dt><dd>{preflight.network_enabled ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Differences</dt><dd>{preflight.configuration_differences.join(', ') || 'Single configuration'}</dd></div></dl>{preflight.warnings.map((warning) => <p className="preflight-warning" key={warning}>{warning}</p>)}<button className="primary-action" disabled={loading || !!preflight.invalid_case_revision_ids.length} onClick={() => void createExperiment()}>Create {preflight.attempt_count} attempts</button></div> : <button className="primary-action launch-review" disabled={loading || !live || !suiteVersionId || !configAId || !Number.isInteger(samples) || samples < 1 || samples > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4 || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 30 || timeoutSeconds > 7200} onClick={() => void reviewExperiment()}>Review preflight</button>}</div></details>)}
         <div className="eval-object-list">{experiments.map((experiment) => <article className="eval-object-card" key={experiment.id}><div><span className={`case-status ${experiment.status === 'completed' ? 'published' : ''}`}>{experiment.status}</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.attempt_status_counts.completed ?? 0} completed · {experiment.attempt_status_counts.running ?? 0} running · {experiment.attempt_status_counts.queued ?? 0} queued</p></div><div className="experiment-actions">{experiment.status === 'ready' && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'start')}>Start experiment</button>}{experiment.status === 'running' && <button className="secondary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'cancel')}>Cancel</button>}{experiment.status === 'failed' && (experiment.attempt_status_counts.interrupted ?? 0) > 0 && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'resume')}>Resume interrupted</button>}{experiment.status !== 'ready' && <button className="secondary-action" disabled={loading} onClick={() => void openExperiment(experiment)}>Open results</button>}</div></article>)}</div>
         {!experiments.length && <div className="evals-empty-state compact"><Beaker size={26} /><h2>No experiments yet</h2><p>Select New evaluation to add a task and choose reasoning levels. The guide prepares everything needed to run.</p></div>}
         {selectedExperiment && <EvalResultsView key={selectedExperiment.id} experiment={selectedExperiment} onClose={() => setSelectedExperiment(null)} onAttempt={(id) => void openAttempt(id)} />}
@@ -335,7 +350,7 @@ export function EvalsMode({ live, demo, workspaces, onWorkspaceAdded }: Props) {
 
       {section === 'suites' && <><div className="evals-page-header"><div><span className="eyebrow">Versioned collections</span><h1>Suites</h1><p>Freeze ordered collections of published cases.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-create-row"><input value={newSuiteName} onChange={(event) => setNewSuiteName(event.target.value)} placeholder="Regression suite" /><button className="primary-action" disabled={loading || !newSuiteName.trim()} onClick={() => void createSuite()}><Plus size={14} /> Create suite</button></div>}<div className="eval-object-list">{suites.map((suite) => <article className="eval-object-card" key={suite.id}><div><span className={`case-status ${suite.latest_version.status === 'frozen' ? 'published' : ''}`}>{suite.latest_version.status}</span><h2>{suite.name}</h2><p>{suite.latest_version.cases.length} published case{suite.latest_version.cases.length === 1 ? '' : 's'} · version {suite.latest_version.version}</p></div>{suite.latest_version.status === 'draft' && <button className="primary-action" disabled={loading || !suite.latest_version.cases.length} onClick={() => void freezeSuite(suite)}>Freeze version</button>}</article>)}</div>{!suites.length && <div className="evals-empty-state compact"><Layers3 size={24} /><h2>No suites yet</h2><p>Publish cases first, then create a frozen collection for repeatable experiments.</p></div>}</>}
 
-      {section === 'configurations' && <><div className="evals-page-header"><div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed Codex setups.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-config-form"><select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select><input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="Configuration name" /><input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Model override (optional)" /><select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low reasoning</option><option value="medium">Medium reasoning</option><option value="high">High reasoning</option><option value="xhigh">Extra-high reasoning</option></select><select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write · network disabled</option><option value="read-only">Read only · network disabled</option></select><textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" /><button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => void captureConfig()}><Plus size={14} /> Capture</button></div>}<EvalConfigDiff configs={configs} /><div className="eval-object-list">{configs.map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">snapshot</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · network disabled</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div></article>)}</div>{!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled model, reasoning, and sandbox inputs used by an experiment.</p></div>}</>}
+      {section === 'configurations' && <><div className="evals-page-header"><div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed coding-agent setups.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-config-form"><select aria-label="Coding agent provider" value={configProvider} onChange={(event) => setConfigProvider(event.target.value as 'codex' | 'antigravity')}><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select><select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select><input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="Configuration name" /><input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Model override (optional)" /><select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low reasoning</option><option value="medium">Medium reasoning</option><option value="high">High reasoning</option><option value="xhigh">Extra-high reasoning</option></select><select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write · network disabled</option><option value="read-only">Read only · network disabled</option></select><textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" /><button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => void captureConfig()}><Plus size={14} /> Capture</button></div>}<EvalConfigDiff configs={configs} /><div className="eval-object-list">{configs.map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">{config.snapshot.provider ?? 'codex'}</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · network disabled</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div></article>)}</div>{!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled model, reasoning, and sandbox inputs used by an experiment.</p></div>}</>}
     </section>
     {selectedAttempt && <div className="modal-backdrop attempt-backdrop" onClick={() => setSelectedAttempt(null)}>
       <section className="attempt-modal" onClick={(event) => event.stopPropagation()}>

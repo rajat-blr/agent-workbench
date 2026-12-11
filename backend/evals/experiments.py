@@ -73,6 +73,7 @@ class ExperimentsHandlers:
         differences = []
         if len(typed_snapshots) == 2:
             fields = (
+                "provider",
                 "model",
                 "reasoning_effort",
                 "instructions_json",

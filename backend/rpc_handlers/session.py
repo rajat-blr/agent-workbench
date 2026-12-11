@@ -20,6 +20,7 @@ from database.schemas import (
     SessionSend,
 )
 from rpc_contract import SessionListParams
+from rpc_handlers.agent import read_agent_preferences
 from rpc_handlers.common import RpcMethodError, _params, _session_dict
 from rpc_registry import rpc
 
@@ -33,7 +34,9 @@ class SessionHandlers:
         workspace = await db.get(models.Workspace, values.workspace_id)
         if not workspace:
             raise RpcMethodError(-32004, "Workspace not found")
-        session = models.Session(workspace_id=workspace.id, provider="codex")
+        default_provider, _ = await read_agent_preferences(db)
+        provider = values.provider if "provider" in params else default_provider
+        session = models.Session(workspace_id=workspace.id, provider=provider)
         db.add(session)
         await db.commit()
         await db.refresh(session)
@@ -168,21 +171,29 @@ class SessionHandlers:
             if self.diff_service:
                 await self.diff_service.capture(run.id, workspace.path)
             try:
+                start_kwargs: dict[str, Any] = {"mode": values.mode}
+                if session.provider != "codex":
+                    start_kwargs["provider"] = session.provider
                 await self.runtime.start(
                     session.id,
                     run.id,
                     workspace.path,
                     content,
                     session.codex_thread_id,
-                    mode=values.mode,
+                    **start_kwargs,
                 )
             except Exception as exc:
                 await self._mark_run_start_failed(session.id, run.id, str(exc))
                 if self.diff_service:
                     await self.diff_service.refresh(run.id, final=True)
-                if isinstance(exc, RuntimeError) and str(exc).startswith("Codex CLI"):
+                if isinstance(exc, RuntimeError) and (
+                    str(exc).startswith("Codex CLI")
+                    or str(exc).startswith("Antigravity CLI")
+                ):
                     raise RpcMethodError(-32020, str(exc)) from exc
-                raise RpcMethodError(-32020, "Codex could not be started") from exc
+                raise RpcMethodError(
+                    -32020, f"{session.provider.title()} could not be started"
+                ) from exc
             return {"accepted": True, "session_id": session.id, "run_id": run.id}
 
     @rpc("session.cancel", "session.stop")

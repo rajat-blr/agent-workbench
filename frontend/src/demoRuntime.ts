@@ -80,12 +80,15 @@ export class DemoRpcClient {
   async connect() { this.statusHandler?.('connected') }
   onEvent(_handler: EventHandler) { /* Synthetic sessions do not emit live events. */ }
   onExperimentEvent(_handler: ((event: EvalExperimentEvent) => void) | null) { /* Static demo. */ }
+  onEvalCatalogChanged(_handler: (() => void) | null) { /* Static demo. */ }
   onStatus(handler: (status: ConnectionStatus) => void) { this.statusHandler = handler }
   close() { /* No live connection. */ }
   async request<M extends RpcMethod>(method: M, ...args: RpcArgs<M>): Promise<RpcResult<M>> {
     const params: Record<string, unknown> = args[0] ?? {}
     let result: unknown
     if (method.startsWith('eval.')) result = demoEvalRequest(method, params)
+    else if (method === 'agent.providers.list') result = { providers: [{ id: 'codex', name: 'Codex', command: 'codex', installed: true, version: '0.159.3', running_in_background: false }, { id: 'antigravity', name: 'Antigravity', command: 'agy', installed: false, version: null, running_in_background: false }], default_provider: 'codex', onboarding_completed: true, detected_background_provider: null, recommended_provider: 'codex' }
+    else if (method === 'agent.preferences.set') result = { default_provider: 'codex', onboarding_completed: true }
     else if (method === 'workspace.list') result = catalogPage(workspaces, params)
     else if (method === 'session.list') result = catalogPage(sessions.filter(session => params.workspace_id == null || session.workspace_id === params.workspace_id), params)
     else if (method === 'session.subscribe' || method === 'session.unsubscribe') result = { session_id: Number(params.session_id), subscribed: method === 'session.subscribe' }

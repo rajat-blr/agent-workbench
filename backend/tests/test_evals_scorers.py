@@ -6,6 +6,7 @@ import pytest
 
 from evals.scorers import (
     MAX_COMMAND_OUTPUT_BYTES,
+    MAX_SPOOLED_OUTPUT_BYTES,
     CommandScorerSpec,
     DiffConstraintSpec,
     FileAssertionSpec,
@@ -102,6 +103,25 @@ async def test_large_output_preserves_both_streams_and_bounds_excess(tmp_path) -
     assert exceeded.status == "unavailable" and exceeded.passed is None
     assert "output limit" in exceeded.summary
     assert exceeded.full_output is None
+
+    spooled_size = MAX_COMMAND_OUTPUT_BYTES + 131072
+    spooled = await score_command(
+        CommandScorerSpec(
+            "spooled",
+            (
+                sys.executable,
+                "-c",
+                f"import sys; sys.stdout.buffer.write(b'y'*{spooled_size}); sys.stdout.flush()",
+            ),
+            max_output_bytes=MAX_SPOOLED_OUTPUT_BYTES,
+        ),
+        tmp_path,
+        capture_full_output=True,
+    )
+    assert spooled.status == "pass" and spooled.passed is True
+    assert spooled.evidence["stdout_truncated"] is True
+    assert spooled.full_output is not None
+    assert len(spooled.full_output["stdout"]) == spooled_size
 
 
 @pytest.mark.asyncio

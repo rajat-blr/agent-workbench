@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EvalGuideFlow } from '../src/evalGuideFlow.ts'
+import { formatCommandArgs, hasUnsafeShellSyntax, parseCommandArgs } from '../src/commandArgs.ts'
 
 const taskInput = { title: 'Fix parser', prompt: 'Fix the failing parser test.', workspaceId: 7, baseSha: '', command: 'pytest -q tests/test_parser.py', expectation: 'required_scorer_fails' }
 const settings = { efforts: ['medium', 'high'], model: 'test-model', preamble: 'Shared instructions', samples: 2 }
@@ -105,4 +106,35 @@ test('single reasoning level creates exactly one configuration; changing setting
   assert.deepEqual(f.calls.at(-1).params.config_snapshot_ids, [102])
   await assert.rejects(f.flow.review({ ...settings, efforts: [] }), /Choose one or two/)
   await assert.rejects(f.flow.review({ ...settings, samples: 0 }), /between 1 and 10/)
+})
+
+test('command arg parser handles quotes, escapes, round-trip formatting, and rejects shell operators', () => {
+  assert.deepEqual(parseCommandArgs('pytest -q -k "parser edge" tests/test_a.py'), ['pytest', '-q', '-k', 'parser edge', 'tests/test_a.py'])
+  assert.deepEqual(parseCommandArgs("node -e 'console.log(\"ok\")'"), ['node', '-e', 'console.log("ok")'])
+  assert.equal(formatCommandArgs(['pytest', '-k', 'parser edge']), 'pytest -k "parser edge"')
+  assert.equal(hasUnsafeShellSyntax('pytest -k "a | b"'), false)
+  assert.equal(hasUnsafeShellSyntax('pytest | head'), true)
+  assert.throws(() => parseCommandArgs('pytest -k "unclosed'), /unclosed quote/i)
+  assert.throws(() => parseCommandArgs('pytest && echo hi'), /pipelines or redirection/i)
+})
+
+test('guided setup supports model and preamble comparisons, concurrency, timeout, and frozen suite reuse', async () => {
+  const f = fixture()
+  const frozenSuite = { id: 99, name: 'Core suite', latest_version: { id: 199, version: 1, status: 'frozen', cases: [] } }
+  await f.flow.prepareTask({ ...taskInput, existingSuite: frozenSuite })
+  assert.equal(count(f, 'eval.case.create'), 0)
+  assert.equal(count(f, 'eval.suite.create'), 0)
+
+  await f.flow.review({ compareBy: 'model', efforts: ['high'], model: 'gpt-5.1-codex', modelB: 'gpt-5.3-codex', preamble: '', samples: 2, concurrency: 3, timeoutSeconds: 900 })
+  const modelConfigs = f.calls.filter((c) => c.method === 'eval.config.capture').map((c) => c.params)
+  assert.deepEqual(modelConfigs.map((c) => c.model), ['gpt-5.1-codex', 'gpt-5.3-codex'])
+  assert.deepEqual(modelConfigs.map((c) => c.reasoning_effort), ['high', 'high'])
+  const preflight = f.calls.findLast((c) => c.method === 'eval.experiment.preflight').params
+  assert.equal(preflight.suite_version_id, 199)
+  assert.equal(preflight.concurrency, 3)
+  assert.equal(preflight.timeout_seconds, 900)
+
+  await f.flow.review({ compareBy: 'preamble', efforts: ['medium'], model: '', preamble: 'Be terse.', preambleB: 'Explain step by step.', samples: 1, concurrency: 2, timeoutSeconds: 600 })
+  const preambleConfigs = f.calls.filter((c) => c.method === 'eval.config.capture').slice(-2).map((c) => c.params)
+  assert.deepEqual(preambleConfigs.map((c) => c.instruction_preamble), ['Be terse.', 'Explain step by step.'])
 })

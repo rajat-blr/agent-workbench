@@ -53,6 +53,7 @@ class EventBroker:
         self._experiment_queues: defaultdict[
             int, set[asyncio.Queue[EvalProgressEvent]]
         ] = defaultdict(set)
+        self._eval_catalog_queues: set[asyncio.Queue[dict[str, Any]]] = set()
 
     def publish(self, event: AgentEvent) -> None:
         if event.session_id is None:
@@ -95,3 +96,20 @@ class EventBroker:
             self._experiment_queues[experiment_id].discard(queue)
             if not self._experiment_queues[experiment_id]:
                 del self._experiment_queues[experiment_id]
+
+    def publish_eval_catalog(self, event: dict[str, Any]) -> None:
+        for queue in tuple(self._eval_catalog_queues):
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(event)
+
+    @asynccontextmanager
+    async def subscribe_eval_catalog(
+        self,
+    ) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._queue_size)
+        self._eval_catalog_queues.add(queue)
+        try:
+            yield queue
+        finally:
+            self._eval_catalog_queues.discard(queue)

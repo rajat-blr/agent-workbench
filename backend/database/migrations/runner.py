@@ -20,6 +20,7 @@ from .versions import (
     V6_FINGERPRINT,
     V7_FINGERPRINT,
     V8_FINGERPRINT,
+    V9_FINGERPRINT,
     upgrade_v1,
     upgrade_v2,
     upgrade_v3,
@@ -28,6 +29,7 @@ from .versions import (
     upgrade_v6,
     upgrade_v7,
     upgrade_v8,
+    upgrade_v9,
 )
 
 
@@ -69,6 +71,14 @@ def _default_migrations() -> tuple[Migration, ...]:
         Migration(6, "eval_experiments", upgrade_v6, V6_FINGERPRINT),
         Migration(7, "eval_steps", upgrade_v7, V7_FINGERPRINT),
         Migration(8, "eval_progress_events", upgrade_v8, V8_FINGERPRINT),
+        Migration(
+            9,
+            "multi_agent_providers",
+            upgrade_v9,
+            V9_FINGERPRINT,
+            destructive=True,
+            disable_foreign_keys=True,
+        ),
     )
 
 

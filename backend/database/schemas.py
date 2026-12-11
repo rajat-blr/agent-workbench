@@ -118,6 +118,11 @@ class SessionCreate(BaseModel):
     provider: AgentProvider = "codex"
 
 
+class AgentPreferencesSet(BaseModel):
+    default_provider: AgentProvider
+    onboarding_completed: bool = True
+
+
 class SessionIdParams(BaseModel):
     session_id: int = Field(gt=0)
 
@@ -218,6 +223,7 @@ class EvalConfigCapture(BaseModel):
     workspace_id: int | None = Field(default=None, gt=0)
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=10_000)
+    provider: AgentProvider = "codex"
     model: str | None = Field(default=None, max_length=100)
     reasoning_effort: str | None = Field(default=None, max_length=32)
     instructions: list[dict[str, Any]] = Field(default_factory=list)
