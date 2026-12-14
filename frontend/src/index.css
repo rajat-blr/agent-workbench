@@ -3,14 +3,14 @@
   --font-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   font-family: var(--font-sans);
   font-size: 14px;
-  color: #e9e8e3;
-  background: #101214;
+  color: var(--text, #e9e8e3);
+  background: var(--bg, #101214);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
 * { box-sizing: border-box; }
-html, body, #root { width: 100%; min-width: 980px; height: 100%; margin: 0; }
+html, body, #root { width: 100%; min-width: 680px; height: 100%; margin: 0; }
 body { overflow: hidden; }
 button, input, textarea { font: inherit; }
 button { border: 0; cursor: pointer; }

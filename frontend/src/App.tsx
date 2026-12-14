@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import './App.css'
 import './refinement.css'
+import './revamp.css'
 import { AgentOnboardingModal } from './AgentOnboardingModal'
 import { AppHeader } from './AppHeader'
+import { CommandPalette } from './CommandPalette'
+import type { CommandItem } from './CommandPalette'
 import { CodebaseMapView } from './CodebaseMapView'
 import { ConversationPane } from './ConversationPane'
 import { EvalsMode } from './EvalsMode'
@@ -41,6 +44,8 @@ function App() {
   const [prompt, setPrompt] = useState('')
   const [showActivity, setShowActivity] = useState(() => localStorage.getItem('showActivity') !== 'false')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true')
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => localStorage.getItem('theme') === 'light' ? 'light' : 'dark')
+  const [showCommandPalette, setShowCommandPalette] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [agentDiscovery, setAgentDiscovery] = useState<AgentProvidersListResult | null>(null)
   const [showAgentOnboarding, setShowAgentOnboarding] = useState(false)
@@ -67,6 +72,20 @@ function App() {
   useEffect(() => { localStorage.setItem('showActivity', String(showActivity)) }, [showActivity])
   useEffect(() => { localStorage.setItem('sidebarCollapsed', String(sidebarCollapsed)) }, [sidebarCollapsed])
   useEffect(() => { localStorage.setItem('productMode', productMode) }, [productMode])
+  useEffect(() => {
+    localStorage.setItem('theme', theme)
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setShowCommandPalette((current) => !current)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   useEffect(() => {
     const scrollArea = conversationScrollRef.current
@@ -424,6 +443,29 @@ function App() {
 
   const defaultProvider = agentDiscovery?.default_provider ?? 'codex'
   const activeAgentInfo = agentDiscovery?.providers.find((item) => item.id === defaultProvider)
+  const commandItems: CommandItem[] = [
+    { id: 'mode-chat', label: 'Switch to Chat workspace', category: 'Navigation', action: () => setProductMode('chat') },
+    { id: 'mode-evals', label: 'Switch to Evals lab', category: 'Navigation', action: () => setProductMode('evals') },
+    { id: 'toggle-theme', label: theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme', category: 'Appearance', action: () => setTheme((current) => current === 'dark' ? 'light' : 'dark') },
+    ...(!isDemoMode ? [{ id: 'pick-agent', label: 'Choose coding agent (Codex / Antigravity)', category: 'Agent', action: () => { void refreshAgents(); setShowAgentOnboarding(true) } }] : []),
+    { id: 'toggle-sidebar', label: sidebarCollapsed ? 'Show sidebar' : 'Collapse sidebar', category: 'View', action: () => setSidebarCollapsed((current) => !current) },
+    { id: 'toggle-work', label: showActivity ? 'Hide work panel' : 'Show work panel', category: 'View', action: () => setShowActivity((current) => !current) },
+    { id: 'open-settings', label: 'Open Settings', category: 'System', action: () => setShowSettings(true) },
+    ...workspaces.slice(0, 10).map((ws) => ({
+      id: `ws-${ws.id}`,
+      label: ws.name,
+      category: 'Workspace',
+      hint: ws.path,
+      action: () => { setProductMode('chat'); selectWorkspace(ws) },
+    })),
+    ...sessions.slice(0, 10).map((sess) => ({
+      id: `sess-${sess.id}`,
+      label: sess.title || `Session #${sess.id}`,
+      category: 'Session',
+      hint: sess.provider,
+      action: () => { setProductMode('chat'); selectSession(sess) },
+    })),
+  ]
 
   return (
     <main className="app-shell" onClick={() => { setWorkspaceMenuId(null); setSessionMenuId(null) }}>
@@ -431,9 +473,12 @@ function App() {
         connection={connection}
         demo={isDemoMode}
         mode={productMode}
+        theme={theme}
         activeAgentLabel={activeAgentInfo?.name ?? (defaultProvider === 'antigravity' ? 'Antigravity' : 'Codex')}
         backgroundAgentDetected={Boolean(agentDiscovery?.detected_background_provider)}
         onModeChange={setProductMode}
+        onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
         onOpenAgentPicker={() => { void refreshAgents(); setShowAgentOnboarding(true) }}
         onOpenSettings={() => setShowSettings(true)}
       />
@@ -448,6 +493,9 @@ function App() {
         {!showActivity && <button className="show-activity" onClick={() => setShowActivity(true)} aria-label="Show activity"><Activity size={16} /></button>}
       </div>}
 
+      {showCommandPalette && (
+        <CommandPalette items={commandItems} onClose={() => setShowCommandPalette(false)} />
+      )}
       {showAgentOnboarding && agentDiscovery && !isDemoMode && (
         <AgentOnboardingModal
           discovery={agentDiscovery}

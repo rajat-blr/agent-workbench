@@ -2,15 +2,14 @@
 
 A local-first evaluation workbench for coding agents (**Codex** and **Antigravity**). Compare agent configurations—or compare Codex against Antigravity—on the same frozen tasks, visualize correctness and execution time, and inspect the responses, code changes and traces behind every result. A built-in chat workspace supports everyday coding and change review.
 
-[Download v2 for macOS (Apple Silicon)](https://github.com/rajat-blr/agent-workbench/releases/download/v2/Agent.Workbench-0.1.0-arm64.dmg) · [Release notes](https://github.com/rajat-blr/agent-workbench/releases/tag/v2)
+[Download v3 for macOS (Apple Silicon)](https://github.com/rajat-blr/agent-workbench/releases/download/v3/Agent.Workbench-0.1.0-arm64.dmg) · [Release notes](https://github.com/rajat-blr/agent-workbench/releases/tag/v3)
 
-**v2 includes Evals.** The current source build adds visual comparisons and a recorded Zod + Hono demo. These newer source features are not a claim about the contents of the previously built installer. macOS Apple Silicon packaging is verified; other platforms are not release-verified.
+**v3** adds multi-agent support (**Codex** and **Antigravity**), a revamped Dark/Light UI with slide-over drawers and a `⌘K` command palette, and N-way (1–6 config) evaluations with report export. macOS Apple Silicon packaging is verified; other platforms are not release-verified.
 
-- **Multi-agent support:** works with both **Codex** (`codex`) and **Antigravity** (`agy`), with first-run onboarding, installed CLI version checks, and live background-agent detection.
-- **Controlled comparisons:** immutable task revisions, frozen suites and hashed configuration snapshots.
-- **Visual results:** score and timing charts, a case-by-configuration grid, and improvement, regression and failure filters.
-- **Inspectable evidence:** side-by-side responses, patches, grader output and execution traces with artifact checksums.
-- **Local execution:** disposable Git worktrees, held-out tests, configurable concurrency and timeouts, cancellation, WebSocket live updates, and retained retry history.
+- **Multi-agent support:** works with **Codex** (`codex`) and **Antigravity** (`agy`), with first-run onboarding and live background-agent detection.
+- **Revamped UI:** unified Dark/Light themes, `⌘K` command palette, slide-over drawers, tabbed Chat work panel, and colored diff/trace views.
+- **Controlled comparisons:** immutable tasks, ordered suites, hashed snapshots, pinned instructions, N-way (1–6 config) runs, and JSON/CSV/Markdown report export.
+- **Local execution:** disposable Git worktrees, held-out tests, configurable concurrency/timeouts, live trace tailing, and WebSocket updates.
 
 ## Real benchmark showcase
 

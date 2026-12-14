@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Beaker, FlaskConical, Layers3, Plus, Settings2 } from 'lucide-react'
+import { ArrowLeft, Beaker, FlaskConical, FolderGit2, Layers3, Plus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { rpcClient } from './runtime'
 import type { EvalAttemptDetail, EvalAttemptEvent, EvalCase, EvalConfig, EvalExperiment, EvalExperimentEvent, EvalPreflight, EvalScorerOutput, EvalStep, EvalSuite, RunDiff, Workspace } from './runtime'
 import { RunDiffView } from './RunDiffView'
@@ -8,6 +8,7 @@ import { EvalTraceView } from './EvalTraceView'
 import { EvalConfigDiff } from './EvalConfigDiff'
 import { EvalGuide } from './EvalGuide'
 import { EvalRepositoryImport } from './EvalRepositoryImport'
+import { SlideOverDrawer } from './SlideOverDrawer'
 import { formatCommandArgs, parseCommandArgs } from './commandArgs'
 
 type Section = 'guided' | 'experiments' | 'cases' | 'suites' | 'configurations'
@@ -19,14 +20,6 @@ type Props = {
   defaultProvider?: 'codex' | 'antigravity'
   onWorkspaceAdded: (workspace: Workspace) => void
 }
-
-const navigation: { id: Section; label: string; icon: typeof Beaker }[] = [
-  { id: 'guided', label: 'New evaluation', icon: Plus },
-  { id: 'experiments', label: 'Evaluations', icon: Beaker },
-  { id: 'cases', label: 'Tasks', icon: FlaskConical },
-  { id: 'suites', label: 'Suites', icon: Layers3 },
-  { id: 'configurations', label: 'Configurations', icon: Settings2 },
-]
 
 export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', onWorkspaceAdded }: Props) {
   const [section, setSection] = useState<Section>('experiments')
@@ -62,6 +55,10 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
   const [configs, setConfigs] = useState<EvalConfig[]>([])
   const [newSuiteName, setNewSuiteName] = useState('')
   const [selectedSuiteCaseIds, setSelectedSuiteCaseIds] = useState<number[]>([])
+  const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(false)
+  const [showSuiteDrawer, setShowSuiteDrawer] = useState(false)
+  const [showConfigDrawer, setShowConfigDrawer] = useState(false)
+  const [showConfigDiff, setShowConfigDiff] = useState(false)
   const [catalogSearch, setCatalogSearch] = useState('')
   const [experimentStatusFilter, setExperimentStatusFilter] = useState('all')
   const [newConfigName, setNewConfigName] = useState('')
@@ -493,15 +490,46 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
 
   return <div className="evals-layout">
     <aside className="evals-sidebar">
-      <div className="evals-sidebar-heading"><span className="eyebrow">Evaluation</span><strong>Measure Codex</strong></div>
+      {!demo && (
+        <button type="button" className="primary-action evals-sidebar-cta" onClick={() => { setSelectedExperiment(null); setSection('guided') }}>
+          <Plus size={15} /> New evaluation
+        </button>
+      )}
       <nav aria-label="Evals navigation">
-        {navigation.filter((item) => !demo || item.id !== 'guided').map(({ id, label, icon: Icon }) => <button key={id} className={section === id ? 'selected' : ''} onClick={() => setSection(id)}><Icon size={15} /><span>{label}</span></button>)}
+        <div className="evals-nav-group">
+          <span className="evals-nav-label">Run</span>
+          <button className={section === 'experiments' ? 'selected' : ''} onClick={() => setSection('experiments')}>
+            <span><Beaker size={15} /> Evaluations</span>
+            <span className="evals-nav-count">{experiments.length}</span>
+          </button>
+        </div>
+        <div className="evals-nav-group" style={{ marginTop: 12 }}>
+          <span className="evals-nav-label">Library</span>
+          <button className={section === 'cases' ? 'selected' : ''} onClick={() => setSection('cases')}>
+            <span><FlaskConical size={15} /> Tasks</span>
+            <span className="evals-nav-count">{cases.length}</span>
+          </button>
+          <button className={section === 'suites' ? 'selected' : ''} onClick={() => setSection('suites')}>
+            <span><Layers3 size={15} /> Suites</span>
+            <span className="evals-nav-count">{suites.length}</span>
+          </button>
+          <button className={section === 'configurations' ? 'selected' : ''} onClick={() => setSection('configurations')}>
+            <span><Settings2 size={15} /> Configurations</span>
+            <span className="evals-nav-count">{configs.length}</span>
+          </button>
+        </div>
       </nav>
-      <p>Runs stay local and execute in disposable Git worktrees.</p>
+      <div className="evals-sidebar-footer">
+        {!demo && (
+          <button type="button" className="secondary-action" disabled={!live || showRepositoryImport} onClick={() => setShowRepositoryImport(true)}>
+            <FolderGit2 size={14} /> Add repository
+          </button>
+        )}
+        <p>{workspaces.length} local {workspaces.length === 1 ? 'repository' : 'repositories'} · disposable Git worktrees</p>
+      </div>
     </aside>
 
     <section className="evals-main">
-      {!demo && <div className="eval-repository-toolbar"><p className="eval-guide-note">{importedWorkspace ? `${importedWorkspace.name} is ready. Define a task below.` : `${workspaces.length} local ${workspaces.length === 1 ? 'repository' : 'repositories'} available for tasks`}</p><button className="secondary-action" disabled={!live || showRepositoryImport} onClick={() => setShowRepositoryImport(true)}><Plus size={14} /> Add repository</button></div>}
       {showRepositoryImport && !demo && <EvalRepositoryImport live={live} onClose={() => setShowRepositoryImport(false)} onAdded={(workspace) => {
         onWorkspaceAdded(workspace); setImportedWorkspace(workspace); setShowRepositoryImport(false)
         setGuideVersion((current) => current + 1); setSection('guided')
@@ -518,42 +546,210 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
           if (value.status !== 'ready') { setSection('experiments'); setSelectedExperiment(value); setGuideVersion((current) => current + 1) }
         }}
       /></div>}
-      {section === 'experiments' && <>
-        <div className="evals-page-header"><div><span className="eyebrow">Evals mode</span><h1>Evaluations</h1><p>Compare reasoning settings against the same tasks.</p></div>{!demo && <button className="primary-action" onClick={() => setSection('guided')}><Plus size={14} /> New evaluation</button>}</div>
+      {section === 'experiments' && (selectedExperiment ? <>
+        <button type="button" className="eval-breadcrumb" onClick={() => setSelectedExperiment(null)}>
+          <ArrowLeft size={14} /> Back to Evaluations
+        </button>
+        <EvalResultsView key={selectedExperiment.id} experiment={selectedExperiment} onClose={() => setSelectedExperiment(null)} onAttempt={(id) => void openAttempt(id)} />
+      </> : <>
+        <div className="evals-page-header">
+          <div><span className="eyebrow">Evals lab</span><h1>Evaluations</h1><p>Compare coding agents, models, and settings on frozen tasks.</p></div>
+          {!demo && <div className="evals-page-actions">
+            <button type="button" className="secondary-action" onClick={() => setShowAdvancedDrawer(true)}><SlidersHorizontal size={14} /> Advanced run</button>
+            <button type="button" className="primary-action" onClick={() => setSection('guided')}><Plus size={14} /> New evaluation</button>
+          </div>}
+        </div>
         {error && <div className="evals-error">{error}</div>}
-{!demo && (<details className="eval-advanced-launch"><summary>Advanced setup · use existing suites and up to 6 configurations</summary><div className="experiment-launch"><div className="experiment-fields"><input value={experimentName} onChange={(event) => { setExperimentName(event.target.value); setPreflight(null) }} placeholder="Experiment name (optional)" /><select value={suiteVersionId} onChange={(event) => { setSuiteVersionId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Select frozen suite</option>{suites.filter((suite) => suite.latest_version.status === 'frozen').map((suite) => <option key={suite.latest_version.id} value={suite.latest_version.id}>{suite.name} v{suite.latest_version.version}</option>)}</select><label>Samples<input type="number" min={1} max={10} value={samples} onChange={(event) => { setSamples(Number(event.target.value)); setPreflight(null) }} /></label><label>Concurrency<input type="number" min={1} max={4} value={concurrency} onChange={(event) => { setConcurrency(Number(event.target.value)); setPreflight(null) }} /></label><label>Timeout (s)<input type="number" min={30} max={7200} value={timeoutSeconds} onChange={(event) => { setTimeoutSeconds(Number(event.target.value)); setPreflight(null) }} /></label></div><div className="eval-guide-task-list"><p className="eval-guide-note">Select 1–6 configurations ({selectedConfigIds.length} selected):</p>{configs.map((config) => <label key={config.snapshot.id}><input type="checkbox" checked={selectedConfigIds.includes(config.snapshot.id)} disabled={!selectedConfigIds.includes(config.snapshot.id) && selectedConfigIds.length >= 6} onChange={() => toggleConfigSelection(config.snapshot.id)} />{config.name} · {config.snapshot.provider ?? 'codex'} · {config.snapshot.reasoning_effort ?? 'default'}</label>)}</div>{preflight ? <div className="preflight-card"><div><span className="eyebrow">Preflight</span><strong>{preflight.attempt_count} attempts</strong><p>{preflight.case_count} cases × {preflight.config_count} configurations × {preflight.samples_per_case} samples</p></div><dl><div><dt>Isolation</dt><dd>{preflight.isolation}</dd></div><div><dt>Network</dt><dd>{preflight.network_enabled ? 'Enabled (non-hermetic)' : 'Disabled'}</dd></div><div><dt>Differences</dt><dd>{preflight.configuration_differences.join(', ') || 'Single configuration'}</dd></div></dl>{preflight.warnings.map((warning) => <p className="preflight-warning" key={warning}>{warning}</p>)}<button className="primary-action" disabled={loading || !!preflight.invalid_case_revision_ids.length} onClick={() => void createExperiment()}>Create {preflight.attempt_count} attempts</button></div> : <button className="primary-action launch-review" disabled={loading || !live || !suiteVersionId || !selectedConfigIds.length || !Number.isInteger(samples) || samples < 1 || samples > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4 || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 30 || timeoutSeconds > 7200} onClick={() => void reviewExperiment()}>Review preflight</button>}</div></details>)}
         <div className="eval-catalog-toolbar"><input aria-label="Search evaluations" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search evaluations…" /><select aria-label="Filter by status" value={experimentStatusFilter} onChange={(event) => setExperimentStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="running">Running</option><option value="completed">Completed</option><option value="ready">Ready</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
         <div className="eval-object-list">{experiments.filter((experiment) => (!catalogSearch.trim() || experiment.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())) && (experimentStatusFilter === 'all' || experiment.status === experimentStatusFilter)).map((experiment) => {
           const completedCount = (experiment.attempt_status_counts.completed ?? 0) + (experiment.attempt_status_counts.cancelled ?? 0)
           const pct = experiment.attempt_count ? Math.min(100, Math.round((completedCount / experiment.attempt_count) * 100)) : 0
-          return <article className="eval-object-card" key={experiment.id}><div><span className={`case-status ${experiment.status === 'completed' ? 'published' : ''}`}>{experiment.status}</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.attempt_status_counts.completed ?? 0} completed · {experiment.attempt_status_counts.running ?? 0} running · {experiment.attempt_status_counts.queued ?? 0} queued ({pct}%)</p><div className="eval-progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${pct}%` }} /></div></div><div className="experiment-actions">{experiment.status === 'ready' && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'start')}>Start experiment</button>}{experiment.status === 'running' && <button className="secondary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'cancel')}>Cancel</button>}{experiment.status === 'failed' && (experiment.attempt_status_counts.interrupted ?? 0) > 0 && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'resume')}>Resume interrupted</button>}{experiment.status !== 'ready' && <button className="secondary-action" disabled={loading} onClick={() => void openExperiment(experiment)}>Open results</button>}{!demo && experiment.status !== 'running' && <button className="secondary-action" disabled={loading} onClick={() => void deleteExperiment(experiment)}>Delete</button>}</div></article>
+          return <article className="eval-object-card" key={experiment.id}><div><span className={`case-status ${experiment.status === 'completed' ? 'published' : ''}`}>{experiment.status}</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.attempt_status_counts.completed ?? 0} completed · {experiment.attempt_status_counts.running ?? 0} running · {experiment.attempt_status_counts.queued ?? 0} queued ({pct}%)</p><div className="eval-progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${pct}%` }} /></div></div><div className="experiment-actions">{experiment.status === 'ready' && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'start')}>Start</button>}{experiment.status === 'running' && <button className="secondary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'cancel')}>Cancel</button>}{experiment.status === 'failed' && (experiment.attempt_status_counts.interrupted ?? 0) > 0 && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'resume')}>Resume</button>}{experiment.status !== 'ready' && <button className="secondary-action" disabled={loading} onClick={() => void openExperiment(experiment)}>Open results</button>}{!demo && experiment.status !== 'running' && <button className="danger-action" aria-label={`Delete ${experiment.name}`} disabled={loading} onClick={() => void deleteExperiment(experiment)}><Trash2 size={14} /></button>}</div></article>
         })}</div>
-        {!experiments.length && <div className="evals-empty-state compact"><Beaker size={26} /><h2>No experiments yet</h2><p>Select New evaluation to add a task and choose reasoning levels. The guide prepares everything needed to run.</p></div>}
-        {selectedExperiment && <EvalResultsView key={selectedExperiment.id} experiment={selectedExperiment} onClose={() => setSelectedExperiment(null)} onAttempt={(id) => void openAttempt(id)} />}
-      </>}
+        {!experiments.length && <div className="evals-empty-state compact"><Beaker size={26} /><h2>No evaluations yet</h2><p>Select New evaluation to add a task and compare coding agents or reasoning levels.</p></div>}
+      </>)}
+
+      {showAdvancedDrawer && !demo && (
+        <SlideOverDrawer
+          eyebrow="Advanced launch"
+          title="Configure evaluation run"
+          subtitle="Select a frozen suite and 1–6 configuration snapshots."
+          onClose={() => setShowAdvancedDrawer(false)}
+          footer={preflight ? (
+            <button className="primary-action" disabled={loading || !!preflight.invalid_case_revision_ids.length} onClick={() => { void createExperiment().then(() => setShowAdvancedDrawer(false)) }}>Create {preflight.attempt_count} attempts</button>
+          ) : (
+            <button className="primary-action" disabled={loading || !live || !suiteVersionId || !selectedConfigIds.length || !Number.isInteger(samples) || samples < 1 || samples > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4 || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 30 || timeoutSeconds > 7200} onClick={() => void reviewExperiment()}>Review preflight</button>
+          )}
+        >
+          <div className="experiment-fields">
+            <label>Experiment name<input value={experimentName} onChange={(event) => { setExperimentName(event.target.value); setPreflight(null) }} placeholder="Optional name" /></label>
+            <label>Frozen suite<select value={suiteVersionId} onChange={(event) => { setSuiteVersionId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Select frozen suite</option>{suites.filter((suite) => suite.latest_version.status === 'frozen').map((suite) => <option key={suite.latest_version.id} value={suite.latest_version.id}>{suite.name} v{suite.latest_version.version}</option>)}</select></label>
+            <label>Samples<input type="number" min={1} max={10} value={samples} onChange={(event) => { setSamples(Number(event.target.value)); setPreflight(null) }} /></label>
+            <label>Concurrency<input type="number" min={1} max={4} value={concurrency} onChange={(event) => { setConcurrency(Number(event.target.value)); setPreflight(null) }} /></label>
+            <label>Timeout (s)<input type="number" min={30} max={7200} value={timeoutSeconds} onChange={(event) => { setTimeoutSeconds(Number(event.target.value)); setPreflight(null) }} /></label>
+          </div>
+          <div className="eval-guide-task-list">
+            <p className="eval-guide-note">Select 1–6 configurations ({selectedConfigIds.length} selected):</p>
+            {configs.map((config) => <label key={config.snapshot.id}><input type="checkbox" checked={selectedConfigIds.includes(config.snapshot.id)} disabled={!selectedConfigIds.includes(config.snapshot.id) && selectedConfigIds.length >= 6} onChange={() => toggleConfigSelection(config.snapshot.id)} />{config.name} · {config.snapshot.provider ?? 'codex'} · {config.snapshot.reasoning_effort ?? 'default'}</label>)}
+          </div>
+          {preflight && (
+            <div className="preflight-card">
+              <div><span className="eyebrow">Preflight</span><strong>{preflight.attempt_count} attempts</strong><p>{preflight.case_count} cases × {preflight.config_count} configurations × {preflight.samples_per_case} samples</p></div>
+              <dl><div><dt>Isolation</dt><dd>{preflight.isolation}</dd></div><div><dt>Network</dt><dd>{preflight.network_enabled ? 'Enabled (non-hermetic)' : 'Disabled'}</dd></div><div><dt>Differences</dt><dd>{preflight.configuration_differences.join(', ') || 'Single configuration'}</dd></div></dl>
+              {preflight.warnings.map((warning) => <p className="preflight-warning" key={warning}>{warning}</p>)}
+            </div>
+          )}
+        </SlideOverDrawer>
+      )}
 
       {section === 'cases' && <>
         <div className="evals-page-header"><div><span className="eyebrow">Reusable tasks</span><h1>Tasks</h1><p>Draft tasks become immutable once validated and published.</p></div><button className="primary-action" disabled={demo || !live || !workspaces.length} onClick={() => setShowCreate(true)}><Plus size={14} /> New task</button></div>
         {error && <div className="evals-error">{error}</div>}
-        {showCreate && <div className="case-create-card">
-          <div><span className="eyebrow">Draft case</span><h2>Define the task</h2></div>
-          <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Fix parser regression" autoFocus /></label>
-          <label>Workspace<select value={selectedWorkspaceId} onChange={(event) => setWorkspaceId(Number(event.target.value))}>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
-          <label>Prompt<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe exactly what Codex should accomplish…" rows={5} /></label>
-          <div className="case-create-actions"><button className="secondary-action" onClick={() => setShowCreate(false)}>Cancel</button><button className="primary-action" disabled={loading || !title.trim() || !prompt.trim() || !selectedWorkspaceId} onClick={() => void createCase()}>{loading ? 'Creating…' : 'Create draft'}</button></div>
-        </div>}
-        {!showCreate && cases.length === 0 && <div className="evals-empty-state compact"><FlaskConical size={24} /><h2>No cases yet</h2><p>Create a draft with a workspace and task prompt. Validation and deterministic scorers come before publishing.</p></div>}
+        {showCreate && (
+          <SlideOverDrawer
+            eyebrow="Draft task"
+            title="Create new task"
+            subtitle="Pick a workspace and define what the agent should accomplish."
+            onClose={() => setShowCreate(false)}
+            footer={<>
+              <button className="secondary-action" onClick={() => setShowCreate(false)}>Cancel</button>
+              <button className="primary-action" disabled={loading || !title.trim() || !prompt.trim() || !selectedWorkspaceId} onClick={() => void createCase()}>{loading ? 'Creating…' : 'Create draft'}</button>
+            </>}
+          >
+            <div className="drawer-section-grid">
+              <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Fix parser regression" autoFocus /></label>
+              <label>Workspace<select value={selectedWorkspaceId} onChange={(event) => setWorkspaceId(Number(event.target.value))}>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
+              <label>Prompt<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe exactly what the coding agent should accomplish…" rows={6} /></label>
+            </div>
+          </SlideOverDrawer>
+        )}
+        {!showCreate && cases.length === 0 && <div className="evals-empty-state compact"><FlaskConical size={24} /><h2>No tasks yet</h2><p>Create a draft with a workspace and task prompt. Validation and deterministic scorers come before publishing.</p></div>}
         <div className="eval-catalog-toolbar"><input aria-label="Search tasks" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search tasks by title or prompt…" /></div>
-        <div className="case-list">{cases.filter((evalCase) => !catalogSearch.trim() || evalCase.title.toLowerCase().includes(catalogSearch.trim().toLowerCase()) || (evalCase.latest_revision?.prompt.toLowerCase().includes(catalogSearch.trim().toLowerCase()) ?? false)).map((evalCase) => !evalCase.latest_revision ? <article className="eval-object-card" key={evalCase.id}><h2>{evalCase.title}</h2><p>No case revision is available.</p></article> : <article className={`case-card ${editingCaseId === evalCase.id ? 'editing' : ''}`} key={evalCase.id}><div className="case-card-summary"><div><span className={`case-status ${evalCase.latest_revision.status}`}>{evalCase.latest_revision.status}</span><h2>{evalCase.title}</h2><p>{evalCase.latest_revision.prompt}</p></div><dl><div><dt>Workspace</dt><dd>{workspaces.find((workspace) => workspace.id === evalCase.latest_revision?.workspace_id)?.name ?? `#${evalCase.latest_revision.workspace_id}`}</dd></div><div><dt>Validation</dt><dd>{evalCase.latest_revision.validation_status.replace('_', ' ')}</dd></div><div><dt>Revision</dt><dd>v{evalCase.latest_revision.revision}</dd></div></dl>{evalCase.latest_revision.status === 'draft' && <button className="secondary-action" onClick={() => editCase(evalCase)}>Configure</button>}{evalCase.latest_revision.status === 'published' && <button className="secondary-action" disabled={demo || loading} onClick={() => void reviseCase(evalCase)}>New draft revision</button>}{!demo && <button className="secondary-action" disabled={loading} onClick={() => void deleteCase(evalCase)}>Delete</button>}</div>{editingCaseId === evalCase.id && <div className="case-editor"><label>Task prompt<textarea value={draftPrompt} onChange={(event) => setDraftPrompt(event.target.value)} rows={5} /></label><label>Base commit SHA<input value={baseSha} onChange={(event) => setBaseSha(event.target.value)} placeholder="Full 40-character commit SHA" /></label><label>Setup command (optional)<input value={setupCommand} onChange={(event) => setSetupCommand(event.target.value)} placeholder="e.g. npm ci" /></label><label>Verifier command<input value={verifierCommand} onChange={(event) => setVerifierCommand(event.target.value)} placeholder="pytest -q" /></label><label>Allowed diff paths (comma-separated globs, optional)<input value={allowedDiffPaths} onChange={(event) => setAllowedDiffPaths(event.target.value)} placeholder="src/**, lib/**" /></label><label>Forbidden diff paths (optional)<input value={forbiddenDiffPaths} onChange={(event) => setForbiddenDiffPaths(event.target.value)} placeholder="tests/**, package.json" /></label><label>Required diff paths (optional)<input value={requiredDiffPaths} onChange={(event) => setRequiredDiffPaths(event.target.value)} placeholder="src/parser.py" /></label><label>File assertion path (optional)<input value={fileAssertionPath} onChange={(event) => setFileAssertionPath(event.target.value)} placeholder="src/output.json" /></label><label>File assertion kind<select value={fileAssertionKind} onChange={(event) => setFileAssertionKind(event.target.value as 'exists' | 'absent' | 'contains' | 'regex' | 'json_value')}><option value="exists">Exists</option><option value="absent">Absent</option><option value="contains">Contains text</option><option value="regex">Matches regex</option><option value="json_value">JSON value equals</option></select></label>{fileAssertionKind === 'json_value' && <label>JSON path<input value={fileAssertionJsonPath} onChange={(event) => setFileAssertionJsonPath(event.target.value)} placeholder="result.count" /></label>}{!['exists', 'absent'].includes(fileAssertionKind) && <label>Expected value<input value={fileAssertionExpected} onChange={(event) => setFileAssertionExpected(event.target.value)} placeholder="Expected substring, regex, or JSON value" /></label>}<label>Rubric judge command (optional)<input value={judgeCommand} onChange={(event) => setJudgeCommand(event.target.value)} placeholder="python scripts/judge.py" /></label><label>Rubric judge prompt (optional)<textarea value={judgeRubric} onChange={(event) => setJudgeRubric(event.target.value)} rows={2} placeholder="Criteria passed to judge via EVAL_RUBRIC" /></label><label>Base-state expectation<select value={baseExpectation} onChange={(event) => setBaseExpectation(event.target.value)}><option value="required_scorer_fails">At least one required scorer fails</option><option value="required_scorer_passes">All required scorers pass</option><option value="none">No base result requirement</option></select></label><label>Held-out verifier path<input value={heldOutPath} onChange={(event) => { setHeldOutPath(event.target.value); setClearHeldOut(false) }} placeholder="tests/hidden_verifier.py" /></label><label>Held-out verifier file content<textarea value={heldOutContent} onChange={(event) => setHeldOutContent(event.target.value)} rows={5} placeholder="Installed for validation and after the agent run" /></label>{evalCase.latest_revision.verifier_artifact_id && <label className="held-out-clear"><input type="checkbox" checked={clearHeldOut} onChange={(event) => setClearHeldOut(event.target.checked)} /> Remove existing held-out bundle</label>}{evalCase.latest_revision.verifier_artifact_id && !clearHeldOut && <p>Held-out verifier bundle attached. Enter a new path and content to replace it.</p>}{Array.isArray(evalCase.latest_revision.validation_details.problems) && evalCase.latest_revision.validation_details.problems.length > 0 && <ul>{(evalCase.latest_revision.validation_details.problems as string[]).map((problem) => <li key={problem}>{problem}</li>)}</ul>}<div className="case-create-actions"><button className="secondary-action" onClick={() => setEditingCaseId(null)}>Close</button><button className="secondary-action" disabled={demo || loading} onClick={() => void saveDraft(evalCase)}>Save</button><button className="secondary-action" disabled={loading || !evalCase.latest_revision.scorer_spec.length} onClick={() => void caseAction(evalCase, 'validate')}>Validate</button><button className="primary-action" disabled={loading || evalCase.latest_revision.validation_status !== 'valid'} onClick={() => void caseAction(evalCase, 'publish')}>Publish revision</button></div></div>}</article>)}</div>
+        <div className="case-list">{cases.filter((evalCase) => !catalogSearch.trim() || evalCase.title.toLowerCase().includes(catalogSearch.trim().toLowerCase()) || (evalCase.latest_revision?.prompt.toLowerCase().includes(catalogSearch.trim().toLowerCase()) ?? false)).map((evalCase) => !evalCase.latest_revision ? <article className="eval-object-card" key={evalCase.id}><h2>{evalCase.title}</h2><p>No case revision is available.</p></article> : <article className="case-card" key={evalCase.id}><div className="case-card-summary"><div><span className={`case-status ${evalCase.latest_revision.status}`}>{evalCase.latest_revision.status}</span><h2>{evalCase.title}</h2><p>{evalCase.latest_revision.prompt}</p></div><dl><div><dt>Workspace</dt><dd>{workspaces.find((workspace) => workspace.id === evalCase.latest_revision?.workspace_id)?.name ?? `#${evalCase.latest_revision.workspace_id}`}</dd></div><div><dt>Validation</dt><dd>{evalCase.latest_revision.validation_status.replace('_', ' ')}</dd></div><div><dt>Revision</dt><dd>v{evalCase.latest_revision.revision}</dd></div></dl><div className="experiment-actions">{evalCase.latest_revision.status === 'draft' && <button className="secondary-action" onClick={() => editCase(evalCase)}>Configure</button>}{evalCase.latest_revision.status === 'published' && <button className="secondary-action" disabled={demo || loading} onClick={() => void reviseCase(evalCase)}>New draft</button>}{!demo && <button className="danger-action" aria-label={`Delete ${evalCase.title}`} disabled={loading} onClick={() => void deleteCase(evalCase)}><Trash2 size={14} /></button>}</div></div></article>)}</div>
+        {editingCaseId != null && (() => {
+          const evalCase = cases.find((item) => item.id === editingCaseId)
+          if (!evalCase?.latest_revision) return null
+          return (
+            <SlideOverDrawer
+              eyebrow={`Draft v${evalCase.latest_revision.revision} · ${evalCase.latest_revision.validation_status.replace('_', ' ')}`}
+              title={evalCase.title}
+              subtitle="Save draft changes, validate against the base commit, then publish."
+              onClose={() => setEditingCaseId(null)}
+              footer={<>
+                <button className="secondary-action" disabled={demo || loading} onClick={() => void saveDraft(evalCase)}>Save</button>
+                <button className="secondary-action" disabled={loading || !evalCase.latest_revision.scorer_spec.length} onClick={() => void caseAction(evalCase, 'validate')}>Validate</button>
+                <button className="primary-action" disabled={loading || evalCase.latest_revision.validation_status !== 'valid'} onClick={() => void caseAction(evalCase, 'publish')}>Publish</button>
+              </>}
+            >
+              {Array.isArray(evalCase.latest_revision.validation_details.problems) && evalCase.latest_revision.validation_details.problems.length > 0 && (
+                <div className="evals-error">{(evalCase.latest_revision.validation_details.problems as string[]).join(' · ')}</div>
+              )}
+              <details className="drawer-section" open>
+                <summary>1. Core task &amp; verifier</summary>
+                <div className="drawer-section-grid">
+                  <label>Task prompt<textarea value={draftPrompt} onChange={(event) => setDraftPrompt(event.target.value)} rows={4} /></label>
+                  <label>Base commit SHA<input value={baseSha} onChange={(event) => setBaseSha(event.target.value)} placeholder="Full 40-character commit SHA" /></label>
+                  <label>Verifier command<input value={verifierCommand} onChange={(event) => setVerifierCommand(event.target.value)} placeholder="pytest -q" /></label>
+                  <label>Base-state expectation<select value={baseExpectation} onChange={(event) => setBaseExpectation(event.target.value)}><option value="required_scorer_fails">At least one required scorer fails</option><option value="required_scorer_passes">All required scorers pass</option><option value="none">No base result requirement</option></select></label>
+                </div>
+              </details>
+              <details className="drawer-section">
+                <summary>2. Setup, diff constraints &amp; file assertions</summary>
+                <div className="drawer-section-grid">
+                  <label>Setup command (optional)<input value={setupCommand} onChange={(event) => setSetupCommand(event.target.value)} placeholder="e.g. npm ci" /></label>
+                  <label>Allowed diff paths (globs)<input value={allowedDiffPaths} onChange={(event) => setAllowedDiffPaths(event.target.value)} placeholder="src/**, lib/**" /></label>
+                  <label>Forbidden diff paths (globs)<input value={forbiddenDiffPaths} onChange={(event) => setForbiddenDiffPaths(event.target.value)} placeholder="tests/**, package.json" /></label>
+                  <label>Required diff paths (globs)<input value={requiredDiffPaths} onChange={(event) => setRequiredDiffPaths(event.target.value)} placeholder="src/parser.py" /></label>
+                  <label>File assertion path<input value={fileAssertionPath} onChange={(event) => setFileAssertionPath(event.target.value)} placeholder="src/output.json" /></label>
+                  <label>File assertion kind<select value={fileAssertionKind} onChange={(event) => setFileAssertionKind(event.target.value as 'exists' | 'absent' | 'contains' | 'regex' | 'json_value')}><option value="exists">Exists</option><option value="absent">Absent</option><option value="contains">Contains text</option><option value="regex">Matches regex</option><option value="json_value">JSON value equals</option></select></label>
+                  {fileAssertionKind === 'json_value' && <label>JSON path<input value={fileAssertionJsonPath} onChange={(event) => setFileAssertionJsonPath(event.target.value)} placeholder="result.count" /></label>}
+                  {!['exists', 'absent'].includes(fileAssertionKind) && <label>Expected value<input value={fileAssertionExpected} onChange={(event) => setFileAssertionExpected(event.target.value)} placeholder="Expected substring, regex, or JSON value" /></label>}
+                </div>
+              </details>
+              <details className="drawer-section">
+                <summary>3. Held-out verifier &amp; rubric judge</summary>
+                <div className="drawer-section-grid">
+                  <label>Held-out verifier path<input value={heldOutPath} onChange={(event) => { setHeldOutPath(event.target.value); setClearHeldOut(false) }} placeholder="tests/hidden_verifier.py" /></label>
+                  <label>Held-out verifier file content<textarea value={heldOutContent} onChange={(event) => setHeldOutContent(event.target.value)} rows={4} placeholder="Installed for validation and after the agent run" /></label>
+                  {evalCase.latest_revision.verifier_artifact_id && <label className="held-out-clear"><input type="checkbox" checked={clearHeldOut} onChange={(event) => setClearHeldOut(event.target.checked)} /> Remove existing held-out bundle</label>}
+                  <label>Rubric judge command (optional)<input value={judgeCommand} onChange={(event) => setJudgeCommand(event.target.value)} placeholder="python scripts/judge.py" /></label>
+                  <label>Rubric judge prompt (optional)<textarea value={judgeRubric} onChange={(event) => setJudgeRubric(event.target.value)} rows={2} placeholder="Criteria passed to judge via EVAL_RUBRIC" /></label>
+                </div>
+              </details>
+            </SlideOverDrawer>
+          )
+        })()}
       </>}
 
-      {section === 'suites' && <><div className="evals-page-header"><div><span className="eyebrow">Versioned collections</span><h1>Suites</h1><p>Choose, order, and freeze collections of published cases.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="case-create-card"><div className="eval-create-row" style={{ margin: 0, padding: 0, border: 'none', background: 'transparent' }}><input value={newSuiteName} onChange={(event) => setNewSuiteName(event.target.value)} placeholder="Regression suite name" /><button className="primary-action" disabled={loading || !newSuiteName.trim()} onClick={() => void createSuite()}><Plus size={14} /> Create suite</button></div>{publishedCases.length > 0 && <div className="eval-guide-task-list"><p className="eval-guide-note">Select published tasks to include ({selectedSuiteCaseIds.length || publishedCases.length} selected; leave all unchecked to include all):</p>{publishedCases.map((item) => {
-        const revId = item.latest_revision!.id
-        const orderIndex = selectedSuiteCaseIds.indexOf(revId)
-        return <div className="eval-suite-order-row" key={item.id}><label style={{ border: 'none', padding: 0, background: 'transparent' }}><input type="checkbox" checked={orderIndex >= 0} onChange={() => toggleSuiteCase(revId)} />{orderIndex >= 0 ? `${orderIndex + 1}. ` : ''}{item.title}</label>{orderIndex >= 0 && <div><button type="button" className="secondary-action" disabled={orderIndex === 0} onClick={() => moveSuiteCase(revId, -1)}>↑</button><button type="button" className="secondary-action" disabled={orderIndex === selectedSuiteCaseIds.length - 1} onClick={() => moveSuiteCase(revId, 1)}>↓</button></div>}</div>
-      })}</div>}</div>}<div className="eval-catalog-toolbar"><input aria-label="Search suites" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search suites…" /></div><div className="eval-object-list">{suites.filter((suite) => !catalogSearch.trim() || suite.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((suite) => <article className="eval-object-card" key={suite.id}><div><span className={`case-status ${suite.latest_version.status === 'frozen' ? 'published' : ''}`}>{suite.latest_version.status}</span><h2>{suite.name}</h2><p>{suite.latest_version.cases.length} published case{suite.latest_version.cases.length === 1 ? '' : 's'} · version {suite.latest_version.version}</p></div><div className="experiment-actions">{suite.latest_version.status === 'draft' && <button className="primary-action" disabled={loading || !suite.latest_version.cases.length} onClick={() => void freezeSuite(suite)}>Freeze version</button>}{!demo && <button className="secondary-action" disabled={loading} onClick={() => void deleteSuite(suite)}>Delete</button>}</div></article>)}</div>{!suites.length && <div className="evals-empty-state compact"><Layers3 size={24} /><h2>No suites yet</h2><p>Publish cases first, then create a frozen collection for repeatable experiments.</p></div>}</>}
+      {section === 'suites' && <>
+        <div className="evals-page-header"><div><span className="eyebrow">Versioned collections</span><h1>Suites</h1><p>Choose, order, and freeze collections of published cases.</p></div>{!demo && <button className="primary-action" disabled={loading || !live} onClick={() => setShowSuiteDrawer(true)}><Plus size={14} /> New suite</button>}</div>
+        {error && <div className="evals-error">{error}</div>}
+        {showSuiteDrawer && !demo && (
+          <SlideOverDrawer
+            eyebrow="New suite"
+            title="Create evaluation suite"
+            subtitle="Pick and order published tasks for repeatable runs."
+            onClose={() => setShowSuiteDrawer(false)}
+            footer={<>
+              <button className="secondary-action" onClick={() => setShowSuiteDrawer(false)}>Cancel</button>
+              <button className="primary-action" disabled={loading || !newSuiteName.trim()} onClick={() => { void createSuite().then(() => setShowSuiteDrawer(false)) }}>Create suite</button>
+            </>}
+          >
+            <div className="drawer-section-grid">
+              <label>Suite name<input value={newSuiteName} onChange={(event) => setNewSuiteName(event.target.value)} placeholder="Regression suite" autoFocus /></label>
+              {publishedCases.length > 0 && <div className="eval-guide-task-list"><p className="eval-guide-note">Select published tasks ({selectedSuiteCaseIds.length || publishedCases.length} selected; leave unchecked for all):</p>{publishedCases.map((item) => {
+                const revId = item.latest_revision!.id
+                const orderIndex = selectedSuiteCaseIds.indexOf(revId)
+                return <div className="eval-suite-order-row" key={item.id}><label style={{ border: 'none', padding: 0, background: 'transparent' }}><input type="checkbox" checked={orderIndex >= 0} onChange={() => toggleSuiteCase(revId)} />{orderIndex >= 0 ? `${orderIndex + 1}. ` : ''}{item.title}</label>{orderIndex >= 0 && <div><button type="button" className="secondary-action" disabled={orderIndex === 0} onClick={() => moveSuiteCase(revId, -1)}>↑</button><button type="button" className="secondary-action" disabled={orderIndex === selectedSuiteCaseIds.length - 1} onClick={() => moveSuiteCase(revId, 1)}>↓</button></div>}</div>
+              })}</div>}
+            </div>
+          </SlideOverDrawer>
+        )}
+        <div className="eval-catalog-toolbar"><input aria-label="Search suites" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search suites…" /></div>
+        <div className="eval-object-list">{suites.filter((suite) => !catalogSearch.trim() || suite.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((suite) => <article className="eval-object-card" key={suite.id}><div><span className={`case-status ${suite.latest_version.status === 'frozen' ? 'published' : ''}`}>{suite.latest_version.status}</span><h2>{suite.name}</h2><p>{suite.latest_version.cases.length} published case{suite.latest_version.cases.length === 1 ? '' : 's'} · version {suite.latest_version.version}</p></div><div className="experiment-actions">{suite.latest_version.status === 'draft' && <button className="primary-action" disabled={loading || !suite.latest_version.cases.length} onClick={() => void freezeSuite(suite)}>Freeze version</button>}{!demo && <button className="danger-action" aria-label={`Delete ${suite.name}`} disabled={loading} onClick={() => void deleteSuite(suite)}><Trash2 size={14} /></button>}</div></article>)}</div>
+        {!suites.length && <div className="evals-empty-state compact"><Layers3 size={24} /><h2>No suites yet</h2><p>Publish tasks first, then create a frozen collection for repeatable experiments.</p></div>}
+      </>}
 
-      {section === 'configurations' && <><div className="evals-page-header"><div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed coding-agent setups.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-config-form"><select aria-label="Coding agent provider" value={configProvider} onChange={(event) => setConfigProvider(event.target.value as 'codex' | 'antigravity')}><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select><select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select><input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="Configuration name" /><input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Model override (optional)" /><select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low reasoning</option><option value="medium">Medium reasoning</option><option value="high">High reasoning</option><option value="xhigh">Extra-high reasoning</option></select><select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write</option><option value="read-only">Read only</option></select><div className="eval-config-toggles"><label><input type="checkbox" checked={configPinInstructions} onChange={(event) => setConfigPinInstructions(event.target.checked)} /> Pin captured instruction files</label><label><input type="checkbox" checked={configAllowNetwork} onChange={(event) => setConfigAllowNetwork(event.target.checked)} /> Allow network (non-hermetic)</label></div><textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" /><button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => void captureConfig()}><Plus size={14} /> Capture</button></div>}<EvalConfigDiff configs={configs} /><div className="eval-catalog-toolbar"><input aria-label="Search configurations" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search configurations…" /></div><div className="eval-object-list">{configs.filter((config) => !catalogSearch.trim() || config.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">{config.snapshot.provider ?? 'codex'}</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · network disabled</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div>{!demo && <div className="experiment-actions"><button className="secondary-action" disabled={loading} onClick={() => void deleteConfig(config)}>Delete</button></div>}</article>)}</div>{!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled model, reasoning, and sandbox inputs used by an experiment.</p></div>}</>}
+      {section === 'configurations' && <>
+        <div className="evals-page-header">
+          <div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed coding-agent setups.</p></div>
+          <div className="evals-page-actions">
+            {configs.length >= 2 && <button type="button" className="secondary-action" onClick={() => setShowConfigDiff((current) => !current)}>{showConfigDiff ? 'Hide diff' : 'Compare snapshots'}</button>}
+            {!demo && <button type="button" className="primary-action" disabled={loading || !live} onClick={() => setShowConfigDrawer(true)}><Plus size={14} /> New configuration</button>}
+          </div>
+        </div>
+        {error && <div className="evals-error">{error}</div>}
+        {showConfigDrawer && !demo && (
+          <SlideOverDrawer
+            eyebrow="New snapshot"
+            title="Capture configuration"
+            subtitle="Freeze provider, model, reasoning effort, instructions, and sandbox settings."
+            onClose={() => setShowConfigDrawer(false)}
+            footer={<>
+              <button className="secondary-action" onClick={() => setShowConfigDrawer(false)}>Cancel</button>
+              <button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => { void captureConfig().then(() => setShowConfigDrawer(false)) }}>Capture snapshot</button>
+            </>}
+          >
+            <div className="drawer-section-grid">
+              <label>Configuration name<input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="e.g. Antigravity High" autoFocus /></label>
+              <label>Coding agent provider<select aria-label="Coding agent provider" value={configProvider} onChange={(event) => setConfigProvider(event.target.value as 'codex' | 'antigravity')}><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select></label>
+              <label>Model override (optional)<input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Leave blank for CLI default" /></label>
+              <label>Reasoning effort<select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra-high</option></select></label>
+              <label>Sandbox mode<select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write</option><option value="read-only">Read only</option></select></label>
+              <label>Instruction capture workspace<select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select></label>
+              <div className="eval-config-toggles">
+                <label><input type="checkbox" checked={configPinInstructions} onChange={(event) => setConfigPinInstructions(event.target.checked)} /> Pin captured instruction files</label>
+                <label><input type="checkbox" checked={configAllowNetwork} onChange={(event) => setConfigAllowNetwork(event.target.checked)} /> Allow network (non-hermetic)</label>
+              </div>
+              <label>Instruction preamble<textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" rows={4} /></label>
+            </div>
+          </SlideOverDrawer>
+        )}
+        {showConfigDiff && <EvalConfigDiff configs={configs} />}
+        <div className="eval-catalog-toolbar"><input aria-label="Search configurations" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search configurations…" /></div>
+        <div className="eval-object-list">{configs.filter((config) => !catalogSearch.trim() || config.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">{config.snapshot.provider ?? 'codex'}</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · {config.snapshot.sandbox_policy.network ? 'network enabled' : 'network disabled'}</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div>{!demo && <div className="experiment-actions"><button className="danger-action" aria-label={`Delete ${config.name}`} disabled={loading} onClick={() => void deleteConfig(config)}><Trash2 size={14} /></button></div>}</article>)}</div>
+        {!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled provider, model, reasoning, and sandbox inputs used by an experiment.</p></div>}
+      </>}
     </section>
     {selectedAttempt && <div className="modal-backdrop attempt-backdrop" onClick={() => setSelectedAttempt(null)}>
       <section className="attempt-modal" onClick={(event) => event.stopPropagation()}>

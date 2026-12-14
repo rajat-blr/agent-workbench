@@ -39,7 +39,7 @@ export function WorkspaceSidebar({ workspaces, sessions, activeWorkspaceId, acti
     <div className="sidebar-heading sessions-heading"><span>Sessions</span><button className="icon-button" aria-label="New session" disabled={!live || !activeWorkspaceId} onClick={onCreateSession}><Plus size={16} /></button></div>
     <div className="session-list">
       {sessions.map((session) => <div className="nav-row-wrap" key={session.id}>
-        <button className={`session-row ${session.id === activeSessionId ? 'selected' : ''}`} onClick={() => onSelectSession(session)}><span className={`session-status ${sessionTone(session.status)}`} /><span className="session-copy"><strong>{session.title || 'New agent session'}</strong><small>#{String(session.id).padStart(3, '0')}</small></span></button>
+        <button className={`session-row ${session.id === activeSessionId ? 'selected' : ''}`} onClick={() => onSelectSession(session)}><span className={`session-status ${sessionTone(session.status)}`} /><span className="session-copy"><strong>{session.title || 'New agent session'}</strong><small>#{String(session.id).padStart(3, '0')} · <span className="provider-badge-inline">{session.provider}</span></small></span></button>
         <button className="row-menu-button session-menu-button" aria-label={`Actions for session ${session.id}`} disabled={!live} onClick={(event) => { event.stopPropagation(); onSessionMenuChange(sessionMenuId === session.id ? null : session.id) }}><MoreHorizontal size={15} /></button>
         {sessionMenuId === session.id && <div className="row-menu session-menu" onClick={(event) => event.stopPropagation()}><button className="danger" onClick={() => onDeleteSession(session)}><Trash2 size={13} /> Delete session</button></div>}
       </div>)}
