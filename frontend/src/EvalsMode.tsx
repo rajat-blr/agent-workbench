@@ -44,9 +44,16 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
   const [baseSha, setBaseSha] = useState('')
   const [draftPrompt, setDraftPrompt] = useState('')
   const [verifierCommand, setVerifierCommand] = useState('')
+  const [setupCommand, setSetupCommand] = useState('')
   const [allowedDiffPaths, setAllowedDiffPaths] = useState('')
+  const [forbiddenDiffPaths, setForbiddenDiffPaths] = useState('')
+  const [requiredDiffPaths, setRequiredDiffPaths] = useState('')
   const [fileAssertionPath, setFileAssertionPath] = useState('')
-  const [fileAssertionContains, setFileAssertionContains] = useState('')
+  const [fileAssertionKind, setFileAssertionKind] = useState<'exists' | 'absent' | 'contains' | 'regex' | 'json_value'>('exists')
+  const [fileAssertionJsonPath, setFileAssertionJsonPath] = useState('')
+  const [fileAssertionExpected, setFileAssertionExpected] = useState('')
+  const [judgeCommand, setJudgeCommand] = useState('')
+  const [judgeRubric, setJudgeRubric] = useState('')
   const [heldOutPath, setHeldOutPath] = useState('')
   const [heldOutContent, setHeldOutContent] = useState('')
   const [clearHeldOut, setClearHeldOut] = useState(false)
@@ -54,6 +61,9 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
   const [suites, setSuites] = useState<EvalSuite[]>([])
   const [configs, setConfigs] = useState<EvalConfig[]>([])
   const [newSuiteName, setNewSuiteName] = useState('')
+  const [selectedSuiteCaseIds, setSelectedSuiteCaseIds] = useState<number[]>([])
+  const [catalogSearch, setCatalogSearch] = useState('')
+  const [experimentStatusFilter, setExperimentStatusFilter] = useState('all')
   const [newConfigName, setNewConfigName] = useState('')
   const [configProvider, setConfigProvider] = useState<'codex' | 'antigravity'>(defaultProvider)
   const [configModel, setConfigModel] = useState('')
@@ -75,6 +85,8 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
   const [selectedAttempt, setSelectedAttempt] = useState<EvalAttemptDetail | null>(null)
   const [attemptSteps, setAttemptSteps] = useState<EvalStep[]>([])
   const [attemptEvents, setAttemptEvents] = useState<EvalAttemptEvent[]>([])
+  const [attemptStepQuery, setAttemptStepQuery] = useState('')
+  const [attemptResponseCopied, setAttemptResponseCopied] = useState(false)
   const [evalDiff, setEvalDiff] = useState<RunDiff | null>(null)
   const [scorerOutput, setScorerOutput] = useState<EvalScorerOutput | null>(null)
   const [scorerOutputError, setScorerOutputError] = useState<{ artifactId: number; message: string } | null>(null)
@@ -82,6 +94,36 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
   const selectedWorkspaceId = workspaceId || workspaces[0]?.id || 0
   const runningExperimentIds = experiments.filter((item) => item.status === 'running').map((item) => item.id)
   const runningExperimentKey = runningExperimentIds.join(',')
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (evalDiff) setEvalDiff(null)
+      else if (selectedAttempt) setSelectedAttempt(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [evalDiff, selectedAttempt])
+
+  useEffect(() => {
+    if (!live || demo || !selectedAttempt || selectedAttempt.status !== 'running') return
+    let active = true
+    const attemptId = selectedAttempt.id
+    const poll = () => {
+      void Promise.all([
+        rpcClient.request('eval.attempt.get', { attempt_id: attemptId }),
+        rpcClient.request('eval.attempt.steps', { attempt_id: attemptId }),
+        rpcClient.request('eval.attempt.events', { attempt_id: attemptId }),
+      ]).then(([detail, steps, events]) => {
+        if (!active) return
+        setSelectedAttempt(detail)
+        setAttemptSteps(steps)
+        setAttemptEvents(events)
+      }).catch(() => undefined)
+    }
+    const timer = window.setInterval(poll, 2_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [live, demo, selectedAttempt])
 
   useEffect(() => {
     if (!live) return
@@ -165,21 +207,35 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
     setHeldOutPath(''); setHeldOutContent(''); setClearHeldOut(false)
     setBaseExpectation(typeof evalCase.latest_revision.path_policy.base_expectation === 'string' ? evalCase.latest_revision.path_policy.base_expectation : 'required_scorer_fails')
     const command = evalCase.latest_revision.scorer_spec.find((scorer) => scorer.type === 'command')
+    const setupStep = evalCase.latest_revision.setup_spec.find((step) => step.type === 'command')
     const diffScorer = evalCase.latest_revision.scorer_spec.find((scorer) => scorer.type === 'diff')
     const fileScorer = evalCase.latest_revision.scorer_spec.find((scorer) => scorer.type === 'file')
+    const judgeScorer = evalCase.latest_revision.scorer_spec.find((scorer) => scorer.type === 'rubric_judge')
     const candidates = evalCase.latest_revision.validation_details.candidate_verifier_commands
     setVerifierCommand(Array.isArray(command?.argv) ? formatCommandArgs(command.argv as string[]) : Array.isArray(candidates) && typeof candidates[0] === 'string' ? candidates[0] : '')
+    setSetupCommand(Array.isArray(setupStep?.argv) ? formatCommandArgs(setupStep.argv as string[]) : '')
     setAllowedDiffPaths(Array.isArray(diffScorer?.allowed) ? (diffScorer.allowed as string[]).join(', ') : '')
+    setForbiddenDiffPaths(Array.isArray(diffScorer?.forbidden) ? (diffScorer.forbidden as string[]).join(', ') : '')
+    setRequiredDiffPaths(Array.isArray(diffScorer?.required_paths) ? (diffScorer.required_paths as string[]).join(', ') : '')
     setFileAssertionPath(typeof fileScorer?.path === 'string' ? fileScorer.path : '')
-    setFileAssertionContains(typeof fileScorer?.expected === 'string' ? fileScorer.expected : '')
+    const rawKind = typeof fileScorer?.assertion === 'string' ? fileScorer.assertion : 'exists'
+    setFileAssertionKind((['exists', 'absent', 'contains', 'regex', 'json_value'].includes(rawKind) ? rawKind : 'exists') as 'exists' | 'absent' | 'contains' | 'regex' | 'json_value')
+    setFileAssertionJsonPath(typeof fileScorer?.json_path === 'string' ? fileScorer.json_path : '')
+    setFileAssertionExpected(fileScorer?.expected != null ? String(fileScorer.expected) : '')
+    setJudgeCommand(Array.isArray(judgeScorer?.command) ? formatCommandArgs(judgeScorer.command as string[]) : '')
+    setJudgeRubric(typeof judgeScorer?.rubric === 'string' ? judgeScorer.rubric : '')
   }
   const saveDraft = async (evalCase: EvalCase) => {
     if (!evalCase.latest_revision) return
     let argv: string[]
+    let setupArgv: string[]
+    let judgeArgv: string[]
     try {
       argv = parseCommandArgs(verifierCommand)
+      setupArgv = parseCommandArgs(setupCommand)
+      judgeArgv = parseCommandArgs(judgeCommand)
     } catch (parseError) {
-      setError(parseError instanceof Error ? parseError.message : 'Invalid verifier command.')
+      setError(parseError instanceof Error ? parseError.message : 'Invalid command syntax.')
       return
     }
     setLoading(true)
@@ -188,32 +244,56 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
       const existing = evalCase.latest_revision.scorer_spec
       const commandIndex = existing.findIndex((scorer) => scorer.type === 'command')
       const original = commandIndex < 0 ? '' : formatCommandArgs(existing[commandIndex].argv as string[])
-      const diffPatterns = allowedDiffPaths.split(',').map((item) => item.trim()).filter(Boolean)
+      const splitGlobs = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean)
+      const allowedGlobs = splitGlobs(allowedDiffPaths)
+      const forbiddenGlobs = splitGlobs(forbiddenDiffPaths)
+      const requiredGlobs = splitGlobs(requiredDiffPaths)
       const existingDiff = existing.find((scorer) => scorer.type === 'diff')
-      const originalDiff = Array.isArray(existingDiff?.allowed) ? (existingDiff.allowed as string[]).join(', ') : ''
+      const originalDiffKey = JSON.stringify([existingDiff?.allowed ?? [], existingDiff?.forbidden ?? [], existingDiff?.required_paths ?? []])
+      const nextDiffKey = JSON.stringify([allowedGlobs, forbiddenGlobs, requiredGlobs])
       const existingFile = existing.find((scorer) => scorer.type === 'file')
-      const originalFilePath = typeof existingFile?.path === 'string' ? existingFile.path : ''
-      const originalFileExpected = typeof existingFile?.expected === 'string' ? existingFile.expected : ''
+      const originalFileKey = JSON.stringify([existingFile?.path ?? '', existingFile?.assertion ?? 'exists', existingFile?.json_path ?? '', existingFile?.expected != null ? String(existingFile.expected) : ''])
+      const nextFileKey = JSON.stringify([fileAssertionPath.trim(), fileAssertionKind, fileAssertionJsonPath.trim(), fileAssertionExpected])
+      const existingJudge = existing.find((scorer) => scorer.type === 'rubric_judge')
+      const originalJudgeKey = JSON.stringify([Array.isArray(existingJudge?.command) ? formatCommandArgs(existingJudge.command as string[]) : '', existingJudge?.rubric ?? ''])
+      const nextJudgeKey = JSON.stringify([judgeCommand.trim(), judgeRubric.trim()])
       const scorersChanged = verifierCommand.trim() !== original
-        || allowedDiffPaths.trim() !== originalDiff
-        || fileAssertionPath.trim() !== originalFilePath
-        || fileAssertionContains !== originalFileExpected
+        || nextDiffKey !== originalDiffKey
+        || nextFileKey !== originalFileKey
+        || nextJudgeKey !== originalJudgeKey
       let nextScorers = existing
       if (scorersChanged) {
         nextScorers = commandIndex < 0
           ? [...existing, ...(argv.length ? [{ type: 'command', key: 'verifier', argv }] : [])]
           : existing.flatMap((scorer, index) => index !== commandIndex ? [scorer] : argv.length ? [{ ...scorer, argv }] : [])
-        nextScorers = nextScorers.filter((scorer) => scorer.type !== 'diff' && scorer.type !== 'file')
-        if (diffPatterns.length) nextScorers.push({ type: 'diff', key: 'diff_paths', allowed: diffPatterns })
+        nextScorers = nextScorers.filter((scorer) => !['diff', 'file', 'rubric_judge'].includes(String(scorer.type)))
+        if (allowedGlobs.length || forbiddenGlobs.length || requiredGlobs.length) {
+          nextScorers.push({ type: 'diff', key: 'diff_paths', allowed: allowedGlobs, forbidden: forbiddenGlobs, required_paths: requiredGlobs })
+        }
         if (fileAssertionPath.trim()) {
-          nextScorers.push(fileAssertionContains
-            ? { type: 'file', key: 'file_check', path: fileAssertionPath.trim(), assertion: 'contains', expected: fileAssertionContains }
-            : { type: 'file', key: 'file_check', path: fileAssertionPath.trim(), assertion: 'exists' })
+          let parsedExpected: unknown = fileAssertionExpected
+          if (fileAssertionKind === 'json_value') {
+            try { parsedExpected = JSON.parse(fileAssertionExpected) } catch { parsedExpected = fileAssertionExpected }
+          }
+          nextScorers.push({
+            type: 'file',
+            key: 'file_check',
+            path: fileAssertionPath.trim(),
+            assertion: fileAssertionKind,
+            ...(fileAssertionKind === 'json_value' && fileAssertionJsonPath.trim() ? { json_path: fileAssertionJsonPath.trim() } : {}),
+            ...(!['exists', 'absent'].includes(fileAssertionKind) ? { expected: parsedExpected } : {}),
+          })
+        }
+        if (judgeArgv.length && judgeRubric.trim()) {
+          nextScorers.push({ type: 'rubric_judge', key: 'rubric_judge', command: judgeArgv, rubric: judgeRubric.trim(), required: false })
         }
       }
+      const existingSetup = evalCase.latest_revision.setup_spec.find((step) => step.type === 'command')
+      const originalSetup = Array.isArray(existingSetup?.argv) ? formatCommandArgs(existingSetup.argv as string[]) : ''
+      const setupUpdate = setupCommand.trim() === originalSetup ? {} : { setup_spec: setupArgv.length ? [{ type: 'command', key: 'setup', argv: setupArgv }] : [] }
       // Prompt-only edits must preserve every scorer and its original options.
       const scorerUpdate = scorersChanged ? { scorer_spec: nextScorers } : {}
-      replaceCase(await rpcClient.request('eval.case.update_draft', { case_id: evalCase.id, revision_id: evalCase.latest_revision.id, prompt: draftPrompt.trim(), base_sha: baseSha.trim() || null, ...scorerUpdate, path_policy: { ...evalCase.latest_revision.path_policy, base_expectation: baseExpectation }, ...verifierUpdate }))
+      replaceCase(await rpcClient.request('eval.case.update_draft', { case_id: evalCase.id, revision_id: evalCase.latest_revision.id, prompt: draftPrompt.trim(), base_sha: baseSha.trim() || null, ...setupUpdate, ...scorerUpdate, path_policy: { ...evalCase.latest_revision.path_policy, base_expectation: baseExpectation }, ...verifierUpdate }))
       setHeldOutPath(''); setHeldOutContent(''); setClearHeldOut(false); setError(null)
     }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not save the draft.') }
@@ -235,14 +315,30 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not create a draft revision.') }
     finally { setLoading(false) }
   }
+  const publishedCases = cases.filter((item) => item.latest_revision?.status === 'published')
+  const toggleSuiteCase = (revisionId: number) => {
+    setSelectedSuiteCaseIds((current) => current.includes(revisionId) ? current.filter((id) => id !== revisionId) : [...current, revisionId])
+  }
+  const moveSuiteCase = (revisionId: number, direction: -1 | 1) => {
+    setSelectedSuiteCaseIds((current) => {
+      const index = current.indexOf(revisionId)
+      const target = index + direction
+      if (index < 0 || target < 0 || target >= current.length) return current
+      const next = [...current]
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
+  }
   const createSuite = async () => {
     if (!newSuiteName.trim()) return
     setLoading(true)
     try {
       let suite = await rpcClient.request('eval.suite.create', { name: newSuiteName.trim() })
-      const revisionIds = cases.flatMap((item) => item.latest_revision?.status === 'published' ? [item.latest_revision.id] : [])
+      const revisionIds = selectedSuiteCaseIds.length
+        ? selectedSuiteCaseIds
+        : publishedCases.map((item) => item.latest_revision!.id)
       if (revisionIds.length) suite = await rpcClient.request('eval.suite.update_draft', { suite_id: suite.id, version_id: suite.latest_version.id, case_revision_ids: revisionIds })
-      setSuites((current) => [suite, ...current]); setNewSuiteName(''); setError(null)
+      setSuites((current) => [suite, ...current]); setNewSuiteName(''); setSelectedSuiteCaseIds([]); setError(null)
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not create the suite.') }
     finally { setLoading(false) }
   }
@@ -299,6 +395,49 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
     setLoading(true)
     try { const created = await rpcClient.request('eval.experiment.create', experimentPlan()); setExperiments((current) => [created, ...current]); setPreflight(null); setExperimentName(''); setError(null) }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not create the experiment.') }
+    finally { setLoading(false) }
+  }
+  const deleteCase = async (evalCase: EvalCase) => {
+    if (demo || loading) return
+    setLoading(true)
+    try {
+      await rpcClient.request('eval.case.delete', { case_id: evalCase.id })
+      setCases((current) => current.filter((item) => item.id !== evalCase.id))
+      if (editingCaseId === evalCase.id) setEditingCaseId(null)
+      setError(null)
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not delete the task.') }
+    finally { setLoading(false) }
+  }
+  const deleteSuite = async (suite: EvalSuite) => {
+    if (demo || loading) return
+    setLoading(true)
+    try {
+      await rpcClient.request('eval.suite.delete', { suite_id: suite.id })
+      setSuites((current) => current.filter((item) => item.id !== suite.id))
+      setError(null)
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not delete the suite.') }
+    finally { setLoading(false) }
+  }
+  const deleteConfig = async (config: EvalConfig) => {
+    if (demo || loading) return
+    setLoading(true)
+    try {
+      await rpcClient.request('eval.config.delete', { config_id: config.id })
+      setConfigs((current) => current.filter((item) => item.id !== config.id))
+      setSelectedConfigIds((current) => current.filter((id) => id !== config.snapshot.id))
+      setError(null)
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not delete the configuration.') }
+    finally { setLoading(false) }
+  }
+  const deleteExperiment = async (experiment: EvalExperiment) => {
+    if (demo || loading || experiment.status === 'running') return
+    setLoading(true)
+    try {
+      await rpcClient.request('eval.experiment.delete', { experiment_id: experiment.id })
+      setExperiments((current) => current.filter((item) => item.id !== experiment.id))
+      if (selectedExperiment?.id === experiment.id) setSelectedExperiment(null)
+      setError(null)
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'Could not delete the evaluation.') }
     finally { setLoading(false) }
   }
   const experimentAction = async (experiment: EvalExperiment, action: 'start' | 'cancel' | 'resume') => {
@@ -383,7 +522,12 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
         <div className="evals-page-header"><div><span className="eyebrow">Evals mode</span><h1>Evaluations</h1><p>Compare reasoning settings against the same tasks.</p></div>{!demo && <button className="primary-action" onClick={() => setSection('guided')}><Plus size={14} /> New evaluation</button>}</div>
         {error && <div className="evals-error">{error}</div>}
 {!demo && (<details className="eval-advanced-launch"><summary>Advanced setup · use existing suites and up to 6 configurations</summary><div className="experiment-launch"><div className="experiment-fields"><input value={experimentName} onChange={(event) => { setExperimentName(event.target.value); setPreflight(null) }} placeholder="Experiment name (optional)" /><select value={suiteVersionId} onChange={(event) => { setSuiteVersionId(Number(event.target.value)); setPreflight(null) }}><option value={0}>Select frozen suite</option>{suites.filter((suite) => suite.latest_version.status === 'frozen').map((suite) => <option key={suite.latest_version.id} value={suite.latest_version.id}>{suite.name} v{suite.latest_version.version}</option>)}</select><label>Samples<input type="number" min={1} max={10} value={samples} onChange={(event) => { setSamples(Number(event.target.value)); setPreflight(null) }} /></label><label>Concurrency<input type="number" min={1} max={4} value={concurrency} onChange={(event) => { setConcurrency(Number(event.target.value)); setPreflight(null) }} /></label><label>Timeout (s)<input type="number" min={30} max={7200} value={timeoutSeconds} onChange={(event) => { setTimeoutSeconds(Number(event.target.value)); setPreflight(null) }} /></label></div><div className="eval-guide-task-list"><p className="eval-guide-note">Select 1–6 configurations ({selectedConfigIds.length} selected):</p>{configs.map((config) => <label key={config.snapshot.id}><input type="checkbox" checked={selectedConfigIds.includes(config.snapshot.id)} disabled={!selectedConfigIds.includes(config.snapshot.id) && selectedConfigIds.length >= 6} onChange={() => toggleConfigSelection(config.snapshot.id)} />{config.name} · {config.snapshot.provider ?? 'codex'} · {config.snapshot.reasoning_effort ?? 'default'}</label>)}</div>{preflight ? <div className="preflight-card"><div><span className="eyebrow">Preflight</span><strong>{preflight.attempt_count} attempts</strong><p>{preflight.case_count} cases × {preflight.config_count} configurations × {preflight.samples_per_case} samples</p></div><dl><div><dt>Isolation</dt><dd>{preflight.isolation}</dd></div><div><dt>Network</dt><dd>{preflight.network_enabled ? 'Enabled (non-hermetic)' : 'Disabled'}</dd></div><div><dt>Differences</dt><dd>{preflight.configuration_differences.join(', ') || 'Single configuration'}</dd></div></dl>{preflight.warnings.map((warning) => <p className="preflight-warning" key={warning}>{warning}</p>)}<button className="primary-action" disabled={loading || !!preflight.invalid_case_revision_ids.length} onClick={() => void createExperiment()}>Create {preflight.attempt_count} attempts</button></div> : <button className="primary-action launch-review" disabled={loading || !live || !suiteVersionId || !selectedConfigIds.length || !Number.isInteger(samples) || samples < 1 || samples > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4 || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 30 || timeoutSeconds > 7200} onClick={() => void reviewExperiment()}>Review preflight</button>}</div></details>)}
-        <div className="eval-object-list">{experiments.map((experiment) => <article className="eval-object-card" key={experiment.id}><div><span className={`case-status ${experiment.status === 'completed' ? 'published' : ''}`}>{experiment.status}</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.attempt_status_counts.completed ?? 0} completed · {experiment.attempt_status_counts.running ?? 0} running · {experiment.attempt_status_counts.queued ?? 0} queued</p></div><div className="experiment-actions">{experiment.status === 'ready' && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'start')}>Start experiment</button>}{experiment.status === 'running' && <button className="secondary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'cancel')}>Cancel</button>}{experiment.status === 'failed' && (experiment.attempt_status_counts.interrupted ?? 0) > 0 && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'resume')}>Resume interrupted</button>}{experiment.status !== 'ready' && <button className="secondary-action" disabled={loading} onClick={() => void openExperiment(experiment)}>Open results</button>}</div></article>)}</div>
+        <div className="eval-catalog-toolbar"><input aria-label="Search evaluations" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search evaluations…" /><select aria-label="Filter by status" value={experimentStatusFilter} onChange={(event) => setExperimentStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="running">Running</option><option value="completed">Completed</option><option value="ready">Ready</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
+        <div className="eval-object-list">{experiments.filter((experiment) => (!catalogSearch.trim() || experiment.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())) && (experimentStatusFilter === 'all' || experiment.status === experimentStatusFilter)).map((experiment) => {
+          const completedCount = (experiment.attempt_status_counts.completed ?? 0) + (experiment.attempt_status_counts.cancelled ?? 0)
+          const pct = experiment.attempt_count ? Math.min(100, Math.round((completedCount / experiment.attempt_count) * 100)) : 0
+          return <article className="eval-object-card" key={experiment.id}><div><span className={`case-status ${experiment.status === 'completed' ? 'published' : ''}`}>{experiment.status}</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.attempt_status_counts.completed ?? 0} completed · {experiment.attempt_status_counts.running ?? 0} running · {experiment.attempt_status_counts.queued ?? 0} queued ({pct}%)</p><div className="eval-progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${pct}%` }} /></div></div><div className="experiment-actions">{experiment.status === 'ready' && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'start')}>Start experiment</button>}{experiment.status === 'running' && <button className="secondary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'cancel')}>Cancel</button>}{experiment.status === 'failed' && (experiment.attempt_status_counts.interrupted ?? 0) > 0 && <button className="primary-action" disabled={loading} onClick={() => void experimentAction(experiment, 'resume')}>Resume interrupted</button>}{experiment.status !== 'ready' && <button className="secondary-action" disabled={loading} onClick={() => void openExperiment(experiment)}>Open results</button>}{!demo && experiment.status !== 'running' && <button className="secondary-action" disabled={loading} onClick={() => void deleteExperiment(experiment)}>Delete</button>}</div></article>
+        })}</div>
         {!experiments.length && <div className="evals-empty-state compact"><Beaker size={26} /><h2>No experiments yet</h2><p>Select New evaluation to add a task and choose reasoning levels. The guide prepares everything needed to run.</p></div>}
         {selectedExperiment && <EvalResultsView key={selectedExperiment.id} experiment={selectedExperiment} onClose={() => setSelectedExperiment(null)} onAttempt={(id) => void openAttempt(id)} />}
       </>}
@@ -399,17 +543,22 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
           <div className="case-create-actions"><button className="secondary-action" onClick={() => setShowCreate(false)}>Cancel</button><button className="primary-action" disabled={loading || !title.trim() || !prompt.trim() || !selectedWorkspaceId} onClick={() => void createCase()}>{loading ? 'Creating…' : 'Create draft'}</button></div>
         </div>}
         {!showCreate && cases.length === 0 && <div className="evals-empty-state compact"><FlaskConical size={24} /><h2>No cases yet</h2><p>Create a draft with a workspace and task prompt. Validation and deterministic scorers come before publishing.</p></div>}
-        <div className="case-list">{cases.map((evalCase) => !evalCase.latest_revision ? <article className="eval-object-card" key={evalCase.id}><h2>{evalCase.title}</h2><p>No case revision is available.</p></article> : <article className={`case-card ${editingCaseId === evalCase.id ? 'editing' : ''}`} key={evalCase.id}><div className="case-card-summary"><div><span className={`case-status ${evalCase.latest_revision.status}`}>{evalCase.latest_revision.status}</span><h2>{evalCase.title}</h2><p>{evalCase.latest_revision.prompt}</p></div><dl><div><dt>Workspace</dt><dd>{workspaces.find((workspace) => workspace.id === evalCase.latest_revision?.workspace_id)?.name ?? `#${evalCase.latest_revision.workspace_id}`}</dd></div><div><dt>Validation</dt><dd>{evalCase.latest_revision.validation_status.replace('_', ' ')}</dd></div><div><dt>Revision</dt><dd>v{evalCase.latest_revision.revision}</dd></div></dl>{evalCase.latest_revision.status === 'draft' && <button className="secondary-action" onClick={() => editCase(evalCase)}>Configure</button>}{evalCase.latest_revision.status === 'published' && <button className="secondary-action" disabled={demo || loading} onClick={() => void reviseCase(evalCase)}>New draft revision</button>}</div>{editingCaseId === evalCase.id && <div className="case-editor"><label>Task prompt<textarea value={draftPrompt} onChange={(event) => setDraftPrompt(event.target.value)} rows={5} /></label><label>Base commit SHA<input value={baseSha} onChange={(event) => setBaseSha(event.target.value)} placeholder="Full 40-character commit SHA" /></label><label>Verifier command<input value={verifierCommand} onChange={(event) => setVerifierCommand(event.target.value)} placeholder="pytest -q" /></label><label>Allowed diff paths (comma-separated globs, optional)<input value={allowedDiffPaths} onChange={(event) => setAllowedDiffPaths(event.target.value)} placeholder="src/**, lib/**" /></label><label>File assertion path (optional)<input value={fileAssertionPath} onChange={(event) => setFileAssertionPath(event.target.value)} placeholder="src/output.json" /></label><label>File must contain (optional)<input value={fileAssertionContains} onChange={(event) => setFileAssertionContains(event.target.value)} placeholder="Leave blank to only assert file exists" /></label><label>Base-state expectation<select value={baseExpectation} onChange={(event) => setBaseExpectation(event.target.value)}><option value="required_scorer_fails">At least one required scorer fails</option><option value="required_scorer_passes">All required scorers pass</option><option value="none">No base result requirement</option></select></label><label>Held-out verifier path<input value={heldOutPath} onChange={(event) => { setHeldOutPath(event.target.value); setClearHeldOut(false) }} placeholder="tests/hidden_verifier.py" /></label><label>Held-out verifier file content<textarea value={heldOutContent} onChange={(event) => setHeldOutContent(event.target.value)} rows={5} placeholder="Installed for validation and after the agent run" /></label>{evalCase.latest_revision.verifier_artifact_id && <label className="held-out-clear"><input type="checkbox" checked={clearHeldOut} onChange={(event) => setClearHeldOut(event.target.checked)} /> Remove existing held-out bundle</label>}{evalCase.latest_revision.verifier_artifact_id && !clearHeldOut && <p>Held-out verifier bundle attached. Enter a new path and content to replace it.</p>}{Array.isArray(evalCase.latest_revision.validation_details.problems) && evalCase.latest_revision.validation_details.problems.length > 0 && <ul>{(evalCase.latest_revision.validation_details.problems as string[]).map((problem) => <li key={problem}>{problem}</li>)}</ul>}<div className="case-create-actions"><button className="secondary-action" onClick={() => setEditingCaseId(null)}>Close</button><button className="secondary-action" disabled={demo || loading} onClick={() => void saveDraft(evalCase)}>Save</button><button className="secondary-action" disabled={loading || !evalCase.latest_revision.scorer_spec.length} onClick={() => void caseAction(evalCase, 'validate')}>Validate</button><button className="primary-action" disabled={loading || evalCase.latest_revision.validation_status !== 'valid'} onClick={() => void caseAction(evalCase, 'publish')}>Publish revision</button></div></div>}</article>)}</div>
+        <div className="eval-catalog-toolbar"><input aria-label="Search tasks" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search tasks by title or prompt…" /></div>
+        <div className="case-list">{cases.filter((evalCase) => !catalogSearch.trim() || evalCase.title.toLowerCase().includes(catalogSearch.trim().toLowerCase()) || (evalCase.latest_revision?.prompt.toLowerCase().includes(catalogSearch.trim().toLowerCase()) ?? false)).map((evalCase) => !evalCase.latest_revision ? <article className="eval-object-card" key={evalCase.id}><h2>{evalCase.title}</h2><p>No case revision is available.</p></article> : <article className={`case-card ${editingCaseId === evalCase.id ? 'editing' : ''}`} key={evalCase.id}><div className="case-card-summary"><div><span className={`case-status ${evalCase.latest_revision.status}`}>{evalCase.latest_revision.status}</span><h2>{evalCase.title}</h2><p>{evalCase.latest_revision.prompt}</p></div><dl><div><dt>Workspace</dt><dd>{workspaces.find((workspace) => workspace.id === evalCase.latest_revision?.workspace_id)?.name ?? `#${evalCase.latest_revision.workspace_id}`}</dd></div><div><dt>Validation</dt><dd>{evalCase.latest_revision.validation_status.replace('_', ' ')}</dd></div><div><dt>Revision</dt><dd>v{evalCase.latest_revision.revision}</dd></div></dl>{evalCase.latest_revision.status === 'draft' && <button className="secondary-action" onClick={() => editCase(evalCase)}>Configure</button>}{evalCase.latest_revision.status === 'published' && <button className="secondary-action" disabled={demo || loading} onClick={() => void reviseCase(evalCase)}>New draft revision</button>}{!demo && <button className="secondary-action" disabled={loading} onClick={() => void deleteCase(evalCase)}>Delete</button>}</div>{editingCaseId === evalCase.id && <div className="case-editor"><label>Task prompt<textarea value={draftPrompt} onChange={(event) => setDraftPrompt(event.target.value)} rows={5} /></label><label>Base commit SHA<input value={baseSha} onChange={(event) => setBaseSha(event.target.value)} placeholder="Full 40-character commit SHA" /></label><label>Setup command (optional)<input value={setupCommand} onChange={(event) => setSetupCommand(event.target.value)} placeholder="e.g. npm ci" /></label><label>Verifier command<input value={verifierCommand} onChange={(event) => setVerifierCommand(event.target.value)} placeholder="pytest -q" /></label><label>Allowed diff paths (comma-separated globs, optional)<input value={allowedDiffPaths} onChange={(event) => setAllowedDiffPaths(event.target.value)} placeholder="src/**, lib/**" /></label><label>Forbidden diff paths (optional)<input value={forbiddenDiffPaths} onChange={(event) => setForbiddenDiffPaths(event.target.value)} placeholder="tests/**, package.json" /></label><label>Required diff paths (optional)<input value={requiredDiffPaths} onChange={(event) => setRequiredDiffPaths(event.target.value)} placeholder="src/parser.py" /></label><label>File assertion path (optional)<input value={fileAssertionPath} onChange={(event) => setFileAssertionPath(event.target.value)} placeholder="src/output.json" /></label><label>File assertion kind<select value={fileAssertionKind} onChange={(event) => setFileAssertionKind(event.target.value as 'exists' | 'absent' | 'contains' | 'regex' | 'json_value')}><option value="exists">Exists</option><option value="absent">Absent</option><option value="contains">Contains text</option><option value="regex">Matches regex</option><option value="json_value">JSON value equals</option></select></label>{fileAssertionKind === 'json_value' && <label>JSON path<input value={fileAssertionJsonPath} onChange={(event) => setFileAssertionJsonPath(event.target.value)} placeholder="result.count" /></label>}{!['exists', 'absent'].includes(fileAssertionKind) && <label>Expected value<input value={fileAssertionExpected} onChange={(event) => setFileAssertionExpected(event.target.value)} placeholder="Expected substring, regex, or JSON value" /></label>}<label>Rubric judge command (optional)<input value={judgeCommand} onChange={(event) => setJudgeCommand(event.target.value)} placeholder="python scripts/judge.py" /></label><label>Rubric judge prompt (optional)<textarea value={judgeRubric} onChange={(event) => setJudgeRubric(event.target.value)} rows={2} placeholder="Criteria passed to judge via EVAL_RUBRIC" /></label><label>Base-state expectation<select value={baseExpectation} onChange={(event) => setBaseExpectation(event.target.value)}><option value="required_scorer_fails">At least one required scorer fails</option><option value="required_scorer_passes">All required scorers pass</option><option value="none">No base result requirement</option></select></label><label>Held-out verifier path<input value={heldOutPath} onChange={(event) => { setHeldOutPath(event.target.value); setClearHeldOut(false) }} placeholder="tests/hidden_verifier.py" /></label><label>Held-out verifier file content<textarea value={heldOutContent} onChange={(event) => setHeldOutContent(event.target.value)} rows={5} placeholder="Installed for validation and after the agent run" /></label>{evalCase.latest_revision.verifier_artifact_id && <label className="held-out-clear"><input type="checkbox" checked={clearHeldOut} onChange={(event) => setClearHeldOut(event.target.checked)} /> Remove existing held-out bundle</label>}{evalCase.latest_revision.verifier_artifact_id && !clearHeldOut && <p>Held-out verifier bundle attached. Enter a new path and content to replace it.</p>}{Array.isArray(evalCase.latest_revision.validation_details.problems) && evalCase.latest_revision.validation_details.problems.length > 0 && <ul>{(evalCase.latest_revision.validation_details.problems as string[]).map((problem) => <li key={problem}>{problem}</li>)}</ul>}<div className="case-create-actions"><button className="secondary-action" onClick={() => setEditingCaseId(null)}>Close</button><button className="secondary-action" disabled={demo || loading} onClick={() => void saveDraft(evalCase)}>Save</button><button className="secondary-action" disabled={loading || !evalCase.latest_revision.scorer_spec.length} onClick={() => void caseAction(evalCase, 'validate')}>Validate</button><button className="primary-action" disabled={loading || evalCase.latest_revision.validation_status !== 'valid'} onClick={() => void caseAction(evalCase, 'publish')}>Publish revision</button></div></div>}</article>)}</div>
       </>}
 
-      {section === 'suites' && <><div className="evals-page-header"><div><span className="eyebrow">Versioned collections</span><h1>Suites</h1><p>Freeze ordered collections of published cases.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-create-row"><input value={newSuiteName} onChange={(event) => setNewSuiteName(event.target.value)} placeholder="Regression suite" /><button className="primary-action" disabled={loading || !newSuiteName.trim()} onClick={() => void createSuite()}><Plus size={14} /> Create suite</button></div>}<div className="eval-object-list">{suites.map((suite) => <article className="eval-object-card" key={suite.id}><div><span className={`case-status ${suite.latest_version.status === 'frozen' ? 'published' : ''}`}>{suite.latest_version.status}</span><h2>{suite.name}</h2><p>{suite.latest_version.cases.length} published case{suite.latest_version.cases.length === 1 ? '' : 's'} · version {suite.latest_version.version}</p></div>{suite.latest_version.status === 'draft' && <button className="primary-action" disabled={loading || !suite.latest_version.cases.length} onClick={() => void freezeSuite(suite)}>Freeze version</button>}</article>)}</div>{!suites.length && <div className="evals-empty-state compact"><Layers3 size={24} /><h2>No suites yet</h2><p>Publish cases first, then create a frozen collection for repeatable experiments.</p></div>}</>}
+      {section === 'suites' && <><div className="evals-page-header"><div><span className="eyebrow">Versioned collections</span><h1>Suites</h1><p>Choose, order, and freeze collections of published cases.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="case-create-card"><div className="eval-create-row" style={{ margin: 0, padding: 0, border: 'none', background: 'transparent' }}><input value={newSuiteName} onChange={(event) => setNewSuiteName(event.target.value)} placeholder="Regression suite name" /><button className="primary-action" disabled={loading || !newSuiteName.trim()} onClick={() => void createSuite()}><Plus size={14} /> Create suite</button></div>{publishedCases.length > 0 && <div className="eval-guide-task-list"><p className="eval-guide-note">Select published tasks to include ({selectedSuiteCaseIds.length || publishedCases.length} selected; leave all unchecked to include all):</p>{publishedCases.map((item) => {
+        const revId = item.latest_revision!.id
+        const orderIndex = selectedSuiteCaseIds.indexOf(revId)
+        return <div className="eval-suite-order-row" key={item.id}><label style={{ border: 'none', padding: 0, background: 'transparent' }}><input type="checkbox" checked={orderIndex >= 0} onChange={() => toggleSuiteCase(revId)} />{orderIndex >= 0 ? `${orderIndex + 1}. ` : ''}{item.title}</label>{orderIndex >= 0 && <div><button type="button" className="secondary-action" disabled={orderIndex === 0} onClick={() => moveSuiteCase(revId, -1)}>↑</button><button type="button" className="secondary-action" disabled={orderIndex === selectedSuiteCaseIds.length - 1} onClick={() => moveSuiteCase(revId, 1)}>↓</button></div>}</div>
+      })}</div>}</div>}<div className="eval-catalog-toolbar"><input aria-label="Search suites" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search suites…" /></div><div className="eval-object-list">{suites.filter((suite) => !catalogSearch.trim() || suite.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((suite) => <article className="eval-object-card" key={suite.id}><div><span className={`case-status ${suite.latest_version.status === 'frozen' ? 'published' : ''}`}>{suite.latest_version.status}</span><h2>{suite.name}</h2><p>{suite.latest_version.cases.length} published case{suite.latest_version.cases.length === 1 ? '' : 's'} · version {suite.latest_version.version}</p></div><div className="experiment-actions">{suite.latest_version.status === 'draft' && <button className="primary-action" disabled={loading || !suite.latest_version.cases.length} onClick={() => void freezeSuite(suite)}>Freeze version</button>}{!demo && <button className="secondary-action" disabled={loading} onClick={() => void deleteSuite(suite)}>Delete</button>}</div></article>)}</div>{!suites.length && <div className="evals-empty-state compact"><Layers3 size={24} /><h2>No suites yet</h2><p>Publish cases first, then create a frozen collection for repeatable experiments.</p></div>}</>}
 
-      {section === 'configurations' && <><div className="evals-page-header"><div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed coding-agent setups.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-config-form"><select aria-label="Coding agent provider" value={configProvider} onChange={(event) => setConfigProvider(event.target.value as 'codex' | 'antigravity')}><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select><select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select><input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="Configuration name" /><input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Model override (optional)" /><select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low reasoning</option><option value="medium">Medium reasoning</option><option value="high">High reasoning</option><option value="xhigh">Extra-high reasoning</option></select><select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write</option><option value="read-only">Read only</option></select><label><input type="checkbox" checked={configPinInstructions} onChange={(event) => setConfigPinInstructions(event.target.checked)} /> Pin captured instruction files</label><label><input type="checkbox" checked={configAllowNetwork} onChange={(event) => setConfigAllowNetwork(event.target.checked)} /> Allow network (non-hermetic)</label><textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" /><button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => void captureConfig()}><Plus size={14} /> Capture</button></div>}<EvalConfigDiff configs={configs} /><div className="eval-object-list">{configs.map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">{config.snapshot.provider ?? 'codex'}</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · network disabled</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div></article>)}</div>{!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled model, reasoning, and sandbox inputs used by an experiment.</p></div>}</>}
+      {section === 'configurations' && <><div className="evals-page-header"><div><span className="eyebrow">Controlled inputs</span><h1>Configurations</h1><p>Capture immutable, hashed coding-agent setups.</p></div></div>{error && <div className="evals-error">{error}</div>}{!demo && <div className="eval-config-form"><select aria-label="Coding agent provider" value={configProvider} onChange={(event) => setConfigProvider(event.target.value as 'codex' | 'antigravity')}><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select><select aria-label="Instruction capture workspace" value={configCaptureWorkspace} onChange={(event) => setConfigCaptureWorkspace(Number(event.target.value))}><option value={0}>No workspace · skip file capture</option>{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name} · capture instructions</option>)}</select><input value={newConfigName} onChange={(event) => setNewConfigName(event.target.value)} placeholder="Configuration name" /><input value={configModel} onChange={(event) => setConfigModel(event.target.value)} placeholder="Model override (optional)" /><select value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}><option value="low">Low reasoning</option><option value="medium">Medium reasoning</option><option value="high">High reasoning</option><option value="xhigh">Extra-high reasoning</option></select><select aria-label="Sandbox policy" value={configSandbox} onChange={(event) => setConfigSandbox(event.target.value)}><option value="workspace-write">Workspace write</option><option value="read-only">Read only</option></select><div className="eval-config-toggles"><label><input type="checkbox" checked={configPinInstructions} onChange={(event) => setConfigPinInstructions(event.target.checked)} /> Pin captured instruction files</label><label><input type="checkbox" checked={configAllowNetwork} onChange={(event) => setConfigAllowNetwork(event.target.checked)} /> Allow network (non-hermetic)</label></div><textarea className="config-preamble" aria-label="Instruction preamble" value={configPreamble} onChange={(event) => setConfigPreamble(event.target.value)} placeholder="Optional instruction preamble applied before every task (do not include secrets)" /><button className="primary-action" disabled={loading || !newConfigName.trim()} onClick={() => void captureConfig()}><Plus size={14} /> Capture</button></div>}<EvalConfigDiff configs={configs} /><div className="eval-catalog-toolbar"><input aria-label="Search configurations" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} placeholder="Search configurations…" /></div><div className="eval-object-list">{configs.filter((config) => !catalogSearch.trim() || config.name.toLowerCase().includes(catalogSearch.trim().toLowerCase())).map((config) => <article className="eval-object-card" key={config.id}><div><span className="case-status published">{config.snapshot.provider ?? 'codex'}</span><h2>{config.name}</h2><p>{config.snapshot.model ?? 'Default model'} · {config.snapshot.reasoning_effort ?? 'default'} reasoning · {config.snapshot.content_hash.slice(0, 10)}</p><p>CLI: {config.snapshot.cli_version ?? 'unavailable'}</p><details><summary>Captured instruction chain ({config.snapshot.instructions.filter((item) => item.kind === 'file').length} files)</summary>{config.snapshot.instructions.filter((item) => item.kind === 'file').map((item, index) => <div key={index}><p>{index + 1}. {String(item.path)} · observed{item.truncated ? ' · truncated' : ''}{item.redacted ? ' · redacted' : ''}</p><pre className="captured-instruction">{String(item.content ?? '')}</pre></div>)}</details><p>{String(config.snapshot.sandbox_policy.mode ?? 'workspace-write')} · network disabled</p>{config.snapshot.instructions.filter((item) => item.kind === 'preamble').map((item, index) => <p key={index}>Preamble: {String(item.content)}</p>)}{config.snapshot.reproducibility_warnings?.map((warning) => <p className="config-warning" key={warning}>{warning}</p>)}</div>{!demo && <div className="experiment-actions"><button className="secondary-action" disabled={loading} onClick={() => void deleteConfig(config)}>Delete</button></div>}</article>)}</div>{!configs.length && <div className="evals-empty-state compact"><Settings2 size={24} /><h2>No configurations yet</h2><p>Capture the controlled model, reasoning, and sandbox inputs used by an experiment.</p></div>}</>}
     </section>
     {selectedAttempt && <div className="modal-backdrop attempt-backdrop" onClick={() => setSelectedAttempt(null)}>
       <section className="attempt-modal" onClick={(event) => event.stopPropagation()}>
         <div className="attempt-modal-header"><div><span className="eyebrow">Attempt evidence</span><h2>{selectedAttempt.case?.title ?? `Case revision #${selectedAttempt.case_revision_id}`}</h2><p>{selectedAttempt.configuration?.name ?? 'Configuration'} · sample {selectedAttempt.sample_index + 1}</p></div><div className="experiment-actions">{!demo && ['completed', 'cancelled', 'interrupted'].includes(selectedAttempt.status) && <button className="secondary-action" disabled={loading} onClick={() => void retryAttempt(selectedAttempt)}>Retry attempt</button>}<button className="icon-button" aria-label="Close attempt" onClick={() => setSelectedAttempt(null)}>×</button></div></div>
-        <div className="attempt-overview"><span className={`attempt-outcome ${selectedAttempt.outcome}`}>{selectedAttempt.outcome ?? selectedAttempt.status}</span><dl><div><dt>Agent</dt><dd>{selectedAttempt.durations_ms.agent == null ? '—' : `${selectedAttempt.durations_ms.agent} ms`}</dd></div><div><dt>Setup</dt><dd>{selectedAttempt.durations_ms.setup == null ? '—' : `${selectedAttempt.durations_ms.setup} ms`}</dd></div><div><dt>Scoring</dt><dd>{selectedAttempt.durations_ms.scoring == null ? '—' : `${selectedAttempt.durations_ms.scoring} ms`}</dd></div></dl></div>
+        <div className="attempt-overview"><span className={`attempt-outcome ${selectedAttempt.outcome}`}>{selectedAttempt.outcome ?? selectedAttempt.status}{selectedAttempt.status === 'running' ? ' · tailing live' : ''}</span><dl><div><dt>Agent</dt><dd>{selectedAttempt.durations_ms.agent == null ? '—' : `${selectedAttempt.durations_ms.agent} ms`}</dd></div><div><dt>Setup</dt><dd>{selectedAttempt.durations_ms.setup == null ? '—' : `${selectedAttempt.durations_ms.setup} ms`}</dd></div><div><dt>Scoring</dt><dd>{selectedAttempt.durations_ms.scoring == null ? '—' : `${selectedAttempt.durations_ms.scoring} ms`}</dd></div></dl></div>
         <div className="attempt-evidence">
           <h3>Scorer evidence</h3>
           {selectedAttempt.scores.map((score) => <article key={score.key}>
@@ -430,7 +579,19 @@ export function EvalsMode({ live, demo, workspaces, defaultProvider = 'codex', o
           <h3>Final diff and artifacts</h3>
           <div className="attempt-artifact-row"><p>{selectedAttempt.diff ? `${selectedAttempt.diff.file_count} changed file${selectedAttempt.diff.file_count === 1 ? '' : 's'}` : 'No final diff is available.'} · {selectedAttempt.artifacts.length} artifact{selectedAttempt.artifacts.length === 1 ? '' : 's'}</p>{selectedAttempt.diff && <button className="secondary-action" onClick={() => setEvalDiff(selectedAttempt.diff)}>Inspect full diff</button>}</div>
           {selectedAttempt.artifacts.map((artifact) => <div className="artifact-row" key={artifact.id}><span>{artifact.type}</span><code>{artifact.byte_size.toLocaleString()} bytes · {artifact.sha256.slice(0, 12)}</code></div>)}
-          <EvalTraceView steps={attemptSteps} events={attemptEvents} />
+          <EvalTraceView
+            steps={attemptSteps}
+            events={attemptEvents}
+            stepQuery={attemptStepQuery}
+            onStepQueryChange={setAttemptStepQuery}
+            responseCopied={attemptResponseCopied}
+            onCopyResponse={(text) => {
+              void navigator.clipboard?.writeText(text).then(() => {
+                setAttemptResponseCopied(true)
+                window.setTimeout(() => setAttemptResponseCopied(false), 1500)
+              }).catch(() => undefined)
+            }}
+          />
         </div>
       </section>
     </div>}

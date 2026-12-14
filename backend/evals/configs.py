@@ -232,3 +232,35 @@ class ConfigsHandlers:
                 if getattr(left, field) != getattr(right, field)
             ]
         }
+
+    @rpc("eval.config.delete")
+    async def _rpc_eval_config_delete(
+        self, method: str, params: dict[str, Any], db: AsyncSession
+    ) -> Any:
+        values = _params(EvalConfigIdParams, params)
+        config = await db.get(models.EvalConfig, values.config_id)
+        if not config:
+            raise EvalServiceError(-32004, "Eval configuration not found")
+        snapshot_ids = list(
+            (
+                await db.scalars(
+                    select(models.EvalConfigSnapshot.id).where(
+                        models.EvalConfigSnapshot.config_id == config.id
+                    )
+                )
+            ).all()
+        )
+        if snapshot_ids:
+            in_experiment = await db.scalar(
+                select(models.EvalExperimentConfig.id)
+                .where(models.EvalExperimentConfig.config_snapshot_id.in_(snapshot_ids))
+                .limit(1)
+            )
+            if in_experiment is not None:
+                raise EvalServiceError(
+                    -32010,
+                    "Cannot delete a configuration that is used by an experiment",
+                )
+        await db.delete(config)
+        await db.commit()
+        return {"deleted": True, "id": values.config_id}

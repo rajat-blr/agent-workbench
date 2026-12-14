@@ -467,6 +467,11 @@ class ExperimentSubscription(TypedDict):
     subscribed: bool
 
 
+class EvalDeleted(TypedDict):
+    deleted: bool
+    id: int
+
+
 class RunEvents(TypedDict):
     run: s.RunRecord
     events: list[s.RunEventRecord]
@@ -542,15 +547,18 @@ RPC_METHODS = {
     "eval.case.revise": RpcMethod(s.EvalCaseRevisionParams, EvalCase),
     "eval.case.validate": RpcMethod(s.EvalCaseRevisionParams, EvalCase),
     "eval.case.publish": RpcMethod(s.EvalCaseRevisionParams, EvalCase),
+    "eval.case.delete": RpcMethod(s.EvalCaseIdParams, EvalDeleted),
     "eval.suite.create": RpcMethod(s.EvalSuiteCreate, EvalSuite),
     "eval.suite.list": RpcMethod(EmptyParams, list[EvalSuite]),
     "eval.suite.get": RpcMethod(s.EvalSuiteIdParams, EvalSuite),
     "eval.suite.update_draft": RpcMethod(s.EvalSuiteUpdateDraft, EvalSuite),
     "eval.suite.freeze": RpcMethod(s.EvalSuiteVersionParams, EvalSuite),
+    "eval.suite.delete": RpcMethod(s.EvalSuiteIdParams, EvalDeleted),
     "eval.config.capture": RpcMethod(s.EvalConfigCapture, EvalConfig),
     "eval.config.list": RpcMethod(EmptyParams, list[EvalConfig]),
     "eval.config.get": RpcMethod(s.EvalConfigIdParams, EvalConfig),
     "eval.config.diff": RpcMethod(s.EvalConfigDiffParams, ConfigDiff),
+    "eval.config.delete": RpcMethod(s.EvalConfigIdParams, EvalDeleted),
     "eval.experiment.preflight": RpcMethod(s.EvalExperimentPlan, EvalPreflight),
     "eval.experiment.create": RpcMethod(s.EvalExperimentPlan, EvalExperiment),
     "eval.experiment.list": RpcMethod(EmptyParams, list[EvalExperiment]),
@@ -558,6 +566,7 @@ RPC_METHODS = {
     "eval.experiment.start": RpcMethod(s.EvalExperimentIdParams, ExperimentAccepted),
     "eval.experiment.cancel": RpcMethod(s.EvalExperimentIdParams, ExperimentAccepted),
     "eval.experiment.resume": RpcMethod(s.EvalExperimentIdParams, ResumeResult),
+    "eval.experiment.delete": RpcMethod(s.EvalExperimentIdParams, EvalDeleted),
     "eval.experiment.subscribe": RpcMethod(
         s.EvalExperimentIdParams, ExperimentSubscription
     ),

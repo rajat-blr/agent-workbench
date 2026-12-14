@@ -24,6 +24,7 @@ export type EvalAttemptSummary = { "id": number; "case_revision_id": number; "ca
 export type EvalCase = { "id": number; "title": string; "description": string; "created_at": string; "updated_at": string; "latest_revision": EvalCaseRevision | null }
 export type EvalCaseRevision = { "id": number; "case_id": number; "revision": number; "status": "draft" | "published"; "content_hash": string | null; "workspace_id": number; "source_run_id": number | null; "starting_patch_artifact_id": number | null; "verifier_artifact_id": number | null; "base_sha": string | null; "prompt": string; "setup_spec": Array<Record<string, unknown>>; "scorer_spec": Array<Record<string, unknown>>; "path_policy": Record<string, unknown>; "validation_status": "not_validated" | "valid" | "invalid"; "validation_details": Record<string, unknown>; "published_at": string | null; "created_at": string }
 export type EvalConfig = { "id": number; "name": string; "description": string; "created_at": string; "snapshot": ConfigSnapshot }
+export type EvalDeleted = { "deleted": boolean; "id": number }
 export type EvalExperiment = { "id": number; "name": string; "suite_version_id": number; "status": "ready" | "running" | "completed" | "cancelled" | "failed"; "samples_per_case": number; "concurrency": number; "timeout_seconds": number; "config_snapshot_ids": Array<number>; "configurations": Array<ConfigLabel>; "attempt_count": number; "attempt_status_counts": Record<string, number>; "attempts": Array<EvalAttemptSummary>; "results": EvalResults; "created_at": string; "started_at": string | null; "completed_at": string | null }
 export type EvalExperimentEvent = { "experiment_id": number; "type": string; "payload": Record<string, unknown>; "sequence": number; "created_at": string }
 export type EvalPreflight = { "case_count": number; "config_count": number; "samples_per_case": number; "attempt_count": number; "repositories": Array<string>; "invalid_case_revision_ids": Array<number>; "configuration_differences": Array<string>; "warnings": Array<string>; "isolation": string; "network_enabled": boolean }
@@ -113,6 +114,7 @@ export type RpcMethodMap = {
   "eval.attempt.steps": { params: InputEvalAttemptIdParams; result: Array<EvalStep> }
   "eval.case.create": { params: InputEvalCaseCreate; result: EvalCase }
   "eval.case.create_from_run": { params: InputEvalCaseCreateFromRun; result: EvalCase }
+  "eval.case.delete": { params: InputEvalCaseIdParams; result: EvalDeleted }
   "eval.case.get": { params: InputEvalCaseIdParams; result: EvalCase }
   "eval.case.list": { params: InputEmptyParams; result: Array<EvalCase> }
   "eval.case.publish": { params: InputEvalCaseRevisionParams; result: EvalCase }
@@ -120,11 +122,13 @@ export type RpcMethodMap = {
   "eval.case.update_draft": { params: InputEvalCaseUpdateDraft; result: EvalCase }
   "eval.case.validate": { params: InputEvalCaseRevisionParams; result: EvalCase }
   "eval.config.capture": { params: InputEvalConfigCapture; result: EvalConfig }
+  "eval.config.delete": { params: InputEvalConfigIdParams; result: EvalDeleted }
   "eval.config.diff": { params: InputEvalConfigDiffParams; result: ConfigDiff }
   "eval.config.get": { params: InputEvalConfigIdParams; result: EvalConfig }
   "eval.config.list": { params: InputEmptyParams; result: Array<EvalConfig> }
   "eval.experiment.cancel": { params: InputEvalExperimentIdParams; result: ExperimentAccepted }
   "eval.experiment.create": { params: InputEvalExperimentPlan; result: EvalExperiment }
+  "eval.experiment.delete": { params: InputEvalExperimentIdParams; result: EvalDeleted }
   "eval.experiment.events": { params: InputEvalExperimentEventsParams; result: Array<EvalExperimentEvent> }
   "eval.experiment.get": { params: InputEvalExperimentIdParams; result: EvalExperiment }
   "eval.experiment.list": { params: InputEmptyParams; result: Array<EvalExperiment> }
@@ -134,6 +138,7 @@ export type RpcMethodMap = {
   "eval.experiment.subscribe": { params: InputEvalExperimentIdParams; result: ExperimentSubscription }
   "eval.experiment.unsubscribe": { params: InputEvalExperimentIdParams; result: ExperimentSubscription }
   "eval.suite.create": { params: InputEvalSuiteCreate; result: EvalSuite }
+  "eval.suite.delete": { params: InputEvalSuiteIdParams; result: EvalDeleted }
   "eval.suite.freeze": { params: InputEvalSuiteVersionParams; result: EvalSuite }
   "eval.suite.get": { params: InputEvalSuiteIdParams; result: EvalSuite }
   "eval.suite.list": { params: InputEmptyParams; result: Array<EvalSuite> }

@@ -213,3 +213,34 @@ class SuitesHandlers:
         await db.commit()
         await db.refresh(suite)
         return await self._suite_payload(db, suite)
+
+    @rpc("eval.suite.delete")
+    async def _rpc_eval_suite_delete(
+        self, method: str, params: dict[str, Any], db: AsyncSession
+    ) -> Any:
+        values = _params(EvalSuiteIdParams, params)
+        suite = await db.get(models.EvalSuite, values.suite_id)
+        if not suite:
+            raise EvalServiceError(-32004, "Eval suite not found")
+        version_ids = list(
+            (
+                await db.scalars(
+                    select(models.EvalSuiteVersion.id).where(
+                        models.EvalSuiteVersion.suite_id == suite.id
+                    )
+                )
+            ).all()
+        )
+        if version_ids:
+            in_experiment = await db.scalar(
+                select(models.EvalExperiment.id)
+                .where(models.EvalExperiment.suite_version_id.in_(version_ids))
+                .limit(1)
+            )
+            if in_experiment is not None:
+                raise EvalServiceError(
+                    -32010, "Cannot delete a suite that is used by an experiment"
+                )
+        await db.delete(suite)
+        await db.commit()
+        return {"deleted": True, "id": values.suite_id}

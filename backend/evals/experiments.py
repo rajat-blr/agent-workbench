@@ -449,3 +449,19 @@ class ExperimentsHandlers:
             }
             for event in events
         ]
+
+    @rpc("eval.experiment.delete")
+    async def _rpc_eval_experiment_delete(
+        self, method: str, params: dict[str, Any], db: AsyncSession
+    ) -> Any:
+        values = _params(EvalExperimentIdParams, params)
+        experiment = await db.get(models.EvalExperiment, values.experiment_id)
+        if not experiment:
+            raise EvalServiceError(-32004, "Eval experiment not found")
+        if experiment.status == "running":
+            raise EvalServiceError(
+                -32010, "Cancel the running experiment before deleting it"
+            )
+        await db.delete(experiment)
+        await db.commit()
+        return {"deleted": True, "id": values.experiment_id}

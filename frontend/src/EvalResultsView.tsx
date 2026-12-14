@@ -1,13 +1,73 @@
 import { useState } from 'react'
+import { Download } from 'lucide-react'
 import type { EvalExperiment } from './runtime'
 import { latestAttempts, reviewRows } from './evalReview'
 import { EvalOutputComparison } from './EvalOutputComparison'
+
+function downloadReport(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+function buildCsvReport(experiment: EvalExperiment): string {
+  const configName = (snapshotId: number) =>
+    experiment.configurations.find((item) => item.snapshot_id === snapshotId)?.name ?? `Config #${snapshotId}`
+  const escapeCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+  const header = ['attempt_id', 'case_title', 'case_revision_id', 'config_name', 'sample_index', 'retry_index', 'status', 'outcome', 'agent_duration_ms', 'input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens']
+  const rows = experiment.attempts.map((attempt) => [
+    attempt.id,
+    attempt.case_title ?? `Case #${attempt.case_revision_id}`,
+    attempt.case_revision_id,
+    configName(attempt.config_snapshot_id),
+    attempt.sample_index,
+    attempt.retry_index,
+    attempt.status,
+    attempt.outcome ?? '',
+    attempt.agent_duration_ms ?? '',
+    attempt.input_tokens ?? '',
+    attempt.cached_input_tokens ?? '',
+    attempt.output_tokens ?? '',
+    attempt.reasoning_output_tokens ?? '',
+  ].map(escapeCell).join(','))
+  return [header.join(','), ...rows].join('\n')
+}
+
+function buildMarkdownReport(experiment: EvalExperiment): string {
+  const lines = [
+    `# ${experiment.name}`,
+    '',
+    `- **Status**: ${experiment.status}`,
+    `- **Verdict**: ${experiment.results.verdict.replaceAll('_', ' ')}`,
+    `- **Summary**: ${experiment.results.verdict_summary}`,
+    '',
+    '| Configuration | Pass rate | Evaluable cases | Failed | Infra errors | Median agent time | Output tokens |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  ]
+  for (const result of experiment.results.configurations) {
+    const name = experiment.configurations.find((c) => c.snapshot_id === result.config_snapshot_id)?.name ?? `Config #${result.config_snapshot_id}`
+    const passRate = result.pass_rate == null ? 'N/A' : `${(result.pass_rate * 100).toFixed(1)}%`
+    const median = result.durations_ms.agent?.median == null ? '—' : `${(result.durations_ms.agent.median / 1000).toFixed(1)}s`
+    const tokens = result.tokens.output_tokens?.total?.toLocaleString() ?? 'unavailable'
+    lines.push(`| ${name} | ${passRate} | ${result.case_count} | ${result.failed} | ${result.infrastructure_errors} | ${median} | ${tokens} |`)
+  }
+  return lines.join('\n')
+}
 
 export function EvalResultsView({ experiment, onClose, onAttempt }: { experiment: EvalExperiment; onClose: () => void; onAttempt: (id: number) => void }) {
   const [filter, setFilter] = useState('all')
   const [history, setHistory] = useState(false)
   const [reviewFilter, setReviewFilter] = useState<'all' | 'failures'>('all')
   const [comparisonIds, setComparisonIds] = useState<number[] | null>(null)
+  const [baselineSnapshotId, setBaselineSnapshotId] = useState<number>(() => experiment.configurations[0]?.snapshot_id ?? 0)
+  const slug = experiment.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `experiment-${experiment.id}`
+  const baselineResult = experiment.results.configurations.find((item) => item.config_snapshot_id === baselineSnapshotId) ?? experiment.results.configurations[0]
   const latestIds = new Set(latestAttempts(experiment.attempts).map(attempt => attempt.id))
   const rows = reviewRows(experiment.attempts).filter(row => reviewFilter === 'all' || row.attempts.some(attempt => ['fail', 'infra_error', 'timeout', 'invalid_case'].includes(attempt.outcome ?? '')))
   const attempts = experiment.attempts.filter((attempt) => {
@@ -20,7 +80,7 @@ export function EvalResultsView({ experiment, onClose, onAttempt }: { experiment
   })
   const duration = (value: number | null | undefined) => value == null ? '—' : `${(value / 1000).toFixed(1)}s`
   return <section className="experiment-results">
-    <div className="results-heading"><div><span className="eyebrow">Experiment results</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.configurations.length} configurations · {experiment.samples_per_case} sample{experiment.samples_per_case === 1 ? '' : 's'} per task · {experiment.status}</p><p>{experiment.results.verdict.replaceAll('_', ' ')}</p></div><button className="secondary-action" onClick={onClose}>Close</button></div>
+    <div className="results-heading"><div><span className="eyebrow">Experiment results</span><h2>{experiment.name}</h2><p>{experiment.attempt_count} attempts · {experiment.configurations.length} configurations · {experiment.samples_per_case} sample{experiment.samples_per_case === 1 ? '' : 's'} per task · {experiment.status}</p><p>{experiment.results.verdict.replaceAll('_', ' ')}</p></div><div className="eval-export-actions"><button type="button" className="secondary-action" onClick={() => downloadReport(`${slug}.json`, JSON.stringify(experiment, null, 2), 'application/json')}><Download size={13} /> JSON</button><button type="button" className="secondary-action" onClick={() => downloadReport(`${slug}.csv`, buildCsvReport(experiment), 'text/csv')}><Download size={13} /> CSV</button><button type="button" className="secondary-action" onClick={() => downloadReport(`${slug}.md`, buildMarkdownReport(experiment), 'text/markdown')}><Download size={13} /> Markdown</button><button className="secondary-action" onClick={onClose}>Close</button></div></div>
     <p className="verdict-context">{experiment.results.verdict_summary}</p>
     {experiment.configurations.length === 2 && experiment.results.verdict === 'inconclusive' && (experiment.results.paired.additional_cases_for_significance ?? 0) > 0 && (
       <p className="verdict-context">
@@ -31,12 +91,28 @@ export function EvalResultsView({ experiment, onClose, onAttempt }: { experiment
     )}
     {!!experiment.results.warnings.length && <details className="eval-result-caveats"><summary>Interpretation & limitations</summary>{experiment.results.warnings.map(warning => <p className="verdict-context" key={warning}>{warning}</p>)}</details>}
     <section className="eval-score-charts" aria-label="Configuration score visualization"><h3>Scores at a glance</h3><p>Case-weighted pass rate · missing results are not zero scores.</p>
-      {experiment.results.configurations.map(result => <div className="eval-chart-row" key={result.config_snapshot_id}>
-        <strong>{experiment.configurations.find(config => config.snapshot_id === result.config_snapshot_id)?.name ?? 'Configuration'}</strong>
-        <div className="eval-bar-track" role="img" aria-label={result.pass_rate == null ? 'Pass rate unavailable' : `${(result.pass_rate * 100).toFixed(1)} percent case-weighted pass rate`}><span style={{ width: `${100 * (result.pass_rate ?? 0)}%` }} /></div>
-        <b>{result.pass_rate == null ? 'N/A' : `${(result.pass_rate * 100).toFixed(1)}%`}</b>
-        <small>{result.case_count} evaluable cases · {result.failed} failed attempts · {result.infrastructure_errors} infrastructure errors · {result.pending} pending</small>
-      </div>)}
+      {experiment.results.configurations.map(result => {
+        const baselineDelta = experiment.configurations.length > 2 && baselineResult && baselineResult.config_snapshot_id !== result.config_snapshot_id && baselineResult.pass_rate != null && result.pass_rate != null
+          ? (result.pass_rate - baselineResult.pass_rate) * 100
+          : null
+        return <div className="eval-chart-row" key={result.config_snapshot_id}>
+          <strong>{experiment.configurations.find(config => config.snapshot_id === result.config_snapshot_id)?.name ?? 'Configuration'}</strong>
+          <div className="eval-bar-track" role="img" aria-label={result.pass_rate == null ? 'Pass rate unavailable' : `${(result.pass_rate * 100).toFixed(1)} percent case-weighted pass rate`}><span style={{ width: `${100 * (result.pass_rate ?? 0)}%` }} /></div>
+          <b>{result.pass_rate == null ? 'N/A' : `${(result.pass_rate * 100).toFixed(1)}%`}</b>
+          <small>{result.case_count} evaluable cases · {result.failed} failed attempts · {result.infrastructure_errors} infrastructure errors · {result.pending} pending{baselineDelta != null ? ` · ${baselineDelta >= 0 ? '+' : ''}${baselineDelta.toFixed(1)} pp vs baseline` : ''}</small>
+        </div>
+      })}
+      {experiment.configurations.length > 2 && (
+        <div className="eval-baseline-bar">
+          <label>Baseline for N-way delta{' '}
+            <select value={baselineResult?.config_snapshot_id ?? 0} onChange={(event) => setBaselineSnapshotId(Number(event.target.value))}>
+              {experiment.configurations.map((config) => (
+                <option key={config.snapshot_id} value={config.snapshot_id}>{config.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
     </section>
     <section className="eval-score-charts" aria-label="Execution time visualization"><h3>Execution time</h3><p>Median agent execution time · excludes setup and scoring. Compare speed alongside correctness.</p>
       {experiment.results.configurations.map(result => {

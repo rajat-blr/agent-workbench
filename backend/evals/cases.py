@@ -634,3 +634,43 @@ class CasesHandlers:
         await db.refresh(case)
         await db.refresh(revision)
         return _case_payload(case, [revision])
+
+    @rpc("eval.case.delete")
+    async def _rpc_eval_case_delete(
+        self, method: str, params: dict[str, Any], db: AsyncSession
+    ) -> Any:
+        values = _params(EvalCaseIdParams, params)
+        case = await db.get(models.EvalCase, values.case_id)
+        if not case:
+            raise EvalServiceError(-32004, "Eval case not found")
+        revision_ids = list(
+            (
+                await db.scalars(
+                    select(models.EvalCaseRevision.id).where(
+                        models.EvalCaseRevision.case_id == case.id
+                    )
+                )
+            ).all()
+        )
+        if revision_ids:
+            in_suite = await db.scalar(
+                select(models.EvalSuiteVersionCase.id)
+                .where(models.EvalSuiteVersionCase.case_revision_id.in_(revision_ids))
+                .limit(1)
+            )
+            if in_suite is not None:
+                raise EvalServiceError(
+                    -32010, "Cannot delete a task that is referenced by a suite"
+                )
+            in_attempt = await db.scalar(
+                select(models.EvalAttempt.id)
+                .where(models.EvalAttempt.case_revision_id.in_(revision_ids))
+                .limit(1)
+            )
+            if in_attempt is not None:
+                raise EvalServiceError(
+                    -32010, "Cannot delete a task that has recorded experiment attempts"
+                )
+        await db.delete(case)
+        await db.commit()
+        return {"deleted": True, "id": values.case_id}

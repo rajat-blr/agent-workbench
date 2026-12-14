@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bot, CheckCircle2, RefreshCw } from 'lucide-react'
 import type { AgentProviderInfo, AgentProvidersListResult } from './generated/rpcContract'
 
@@ -26,18 +26,26 @@ export function AgentOnboardingModal({
     : discovery.recommended_provider
   const [selected, setSelected] = useState<AgentProviderInfo['id']>(initialChoice)
 
+  useEffect(() => {
+    if (!canDismiss) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canDismiss, onClose])
+
   return (
     <div
       className="modal-backdrop"
       onClick={() => { if (canDismiss) onClose() }}
     >
       <section
-        className="attempt-modal"
+        className="attempt-modal agent-onboarding-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-onboarding-title"
         onClick={(event) => event.stopPropagation()}
-        style={{ maxWidth: 560 }}
       >
         <div className="attempt-modal-header">
           <div>
@@ -64,56 +72,47 @@ export function AgentOnboardingModal({
           </div>
         </div>
 
-        <div className="eval-object-list" style={{ marginTop: 12 }}>
+        <div className="agent-onboarding-body">
           {discovery.providers.map((provider) => {
             const isSelected = selected === provider.id
             return (
               <button
                 key={provider.id}
                 type="button"
-                className={`eval-object-card ${isSelected ? 'selected' : ''}`}
+                className={`agent-provider-card ${isSelected ? 'selected' : ''}`}
                 onClick={() => setSelected(provider.id)}
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  borderColor: isSelected ? 'var(--accent, #2563eb)' : undefined,
-                  borderWidth: isSelected ? 2 : 1,
-                  width: '100%',
-                }}
               >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Bot size={16} />
-                    <strong>{provider.name}</strong>
-                    <span className={`case-status ${provider.installed ? 'published' : ''}`}>
-                      {provider.installed ? (provider.version ? `v${provider.version.replace(/^(?:codex(?:-cli)?|agy|antigravity)\s+/i, '')}` : 'Installed') : 'Not installed'}
-                    </span>
-                    {provider.running_in_background && (
-                      <span className="case-status published">Running in background</span>
-                    )}
-                    {isSelected && <CheckCircle2 size={15} />}
-                  </div>
-                  <p style={{ marginTop: 6 }}>
-                    <code>{provider.command}</code>
-                    {!provider.installed && ' — install and sign in before running tasks'}
-                  </p>
+                <div className="agent-provider-card-header">
+                  <Bot size={16} />
+                  <strong>{provider.name}</strong>
+                  <span className={`case-status ${provider.installed ? 'published' : ''}`}>
+                    {provider.installed ? (provider.version ? `v${provider.version.replace(/^(?:codex(?:-cli)?|agy|antigravity)\s+/i, '')}` : 'Installed') : 'Not installed'}
+                  </span>
+                  {provider.running_in_background && (
+                    <span className="case-status published">Running in background</span>
+                  )}
+                  {isSelected && <CheckCircle2 size={15} />}
                 </div>
+                <p>
+                  <code>{provider.command}</code>
+                  {!provider.installed && ' — install and sign in before running tasks'}
+                </p>
               </button>
             )
           })}
-        </div>
 
-        <div className="case-create-actions" style={{ marginTop: 16 }}>
-          {canDismiss && (
-            <button className="secondary-action" disabled={saving} onClick={onClose}>Cancel</button>
-          )}
-          <button
-            className="primary-action"
-            disabled={saving}
-            onClick={() => onConfirm(selected)}
-          >
-            {saving ? 'Saving…' : `Use ${discovery.providers.find((p) => p.id === selected)?.name ?? selected}`}
-          </button>
+          <div className="case-create-actions">
+            {canDismiss && (
+              <button className="secondary-action" disabled={saving} onClick={onClose}>Cancel</button>
+            )}
+            <button
+              className="primary-action"
+              disabled={saving}
+              onClick={() => onConfirm(selected)}
+            >
+              {saving ? 'Saving…' : `Use ${discovery.providers.find((p) => p.id === selected)?.name ?? selected}`}
+            </button>
+          </div>
         </div>
       </section>
     </div>

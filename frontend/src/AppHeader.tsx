@@ -36,14 +36,13 @@ export function AppHeader({
       {demo && <span className="demo-pill">Recorded demo</span>}
       {!demo && activeAgentLabel && onOpenAgentPicker && (
         <button
-          className="secondary-action"
+          className="secondary-action agent-header-pill"
           onClick={onOpenAgentPicker}
           title={backgroundAgentDetected ? 'Coding agent detected running in the background' : 'Choose coding agent'}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px' }}
         >
           <Bot size={14} />
           <span>{activeAgentLabel}</span>
-          {backgroundAgentDetected && <span className="connection-dot" style={{ background: '#16a34a' }} />}
+          {backgroundAgentDetected && <span className="bg-dot" />}
         </button>
       )}
       <span className={`connection-pill ${connection}`}><span className="connection-dot" /> {labels[connection]}</span>
